@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+export ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED=true
+for source in inventory/*/*/*/*.yml; do
+  ansible-inventory -i "$source" --list >/dev/null
+done
+for play in playbooks/*.yml; do
+  ansible-playbook -i inventory/baidu/demo/stg/manual.yml "$play" --syntax-check
+done
+for script in roles/*/files/*.sh; do
+  sh -n "$script"
+done

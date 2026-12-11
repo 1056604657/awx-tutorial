@@ -1,0 +1,9 @@
+---
+- name: Run reviewed report script
+  ansible.builtin.script: node_report.sh
+  register: report
+  changed_when: false
+
+- name: Show report in AWX job output
+  ansible.builtin.debug:
+    var: report.stdout_lines

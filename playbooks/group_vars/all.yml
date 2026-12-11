@@ -1,0 +1,6 @@
+---
+ansible_ssh_host_key_checking: true
+ansible_ssh_common_args: >-
+  -o StrictHostKeyChecking=yes
+  -o UserKnownHostsFile="{{ playbook_dir }}/../ssh/known_hosts"
+  -o HostKeyAlias={{ inventory_hostname }}

@@ -1,0 +1,6 @@
+{
+  "project": "demo",
+  "environment": "stg",
+  "region": "bj",
+  "pilot_ids": ["i-replace-with-real-id"]
+}

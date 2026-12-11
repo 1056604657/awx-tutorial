@@ -1,0 +1,10 @@
+---
+- name: Verify SSH login and remote Python
+  hosts: pilot
+  gather_facts: false
+  become: false
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Run Ansible ping
+      ansible.builtin.ping:
