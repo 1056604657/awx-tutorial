@@ -21,7 +21,7 @@ kubectl auth can-i create customresourcedefinitions.apiextensions.k8s.io
 kubectl auth can-i create clusterroles.rbac.authorization.k8s.io
 ```
 
-请管理员核对已有 AWX Operator 和 CRD 的版本及管理范围；同集群已有控制器时复用或与平台团队协调版本。管理机要能从 GitHub 拉取本仓库指定的上游 Kustomize 资源。隔离网可在联网管理机渲染清单，审阅后传到集群管理机 apply。
+请管理员核对已有 AWX Operator 和 CRD 的版本及管理范围；同集群已有控制器时复用或与平台团队协调版本。固定版本的控制器清单已随仓库提供。集群节点需能拉取相应容器镜像。完整文件清单和可重复执行的安装入口见[部署包](../deploy/README.md)。
 
 ## 2 · 在 GitLab 建项目
 
@@ -39,11 +39,10 @@ git push -u origin main
 
 ## 3 · 安装控制器，再创建 AWX
 
-管理机在仓库根目录执行：
+如使用[部署包的安装入口](../deploy/README.md)，填好数据库 Secret 后直接执行 `bash deploy/install.sh`。以下为相同流程的分步命令，管理机在仓库根目录执行：
 
 ```sh
-kubectl kustomize deploy/awx/operator > /tmp/awx-operator-install.yaml
-kubectl apply -f /tmp/awx-operator-install.yaml
+kubectl apply --server-side -f deploy/awx/operator/operator-2.19.1.yaml
 kubectl wait --for=condition=Established crd/awxs.awx.ansible.com --timeout=2m
 kubectl -n awx rollout status deployment/awx-operator-controller-manager --timeout=5m
 ```

@@ -2,6 +2,8 @@
 
 **首次目标**：同事用个人账号登录 AWX，在一个项目的 STG 环境选中一台 Linux 主机，运行连通性检查和只读巡检，然后加入第二台做串行批处理。示例中的 demo、地址和实例 ID 都需要替换。PRD、PLF 清单初始为空。
 
+**安装入口**在 [deploy/README.md](deploy/README.md)。其中列出了全部部署文件、需要填写的现场参数，以及从安装 UI 到同步库存、运行作业的验收步骤。
+
 ## 从命令行运行同一个 playbook
 
 仓库根目录就是 Ansible 项目。命令行从这里读取 `ansible.cfg`，用 `-i` 选择 `inventory/` 下的清单，执行 `playbooks/` 下的入口，并从 `roles/` 加载角色。AWX 的 Job Template 选择同一个 playbook，在界面上绑定 Inventory 和 Machine Credential。只做命令行测试时，有 Ansible 和 SSH 客户端的 Linux 管理机就够了，无需部署 AWX、Kubernetes 或 PostgreSQL。

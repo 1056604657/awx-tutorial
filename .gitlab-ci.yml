@@ -5,3 +5,6 @@ validate:
   script:
     - pip install ansible-core==2.17.14
     - sh tools/validate.sh
+    - bash -n deploy/install.sh
+    - ansible-galaxy collection install -r deploy/bootstrap/requirements.yml
+    - ansible-playbook -i localhost, deploy/bootstrap/configure.yml -e @deploy/bootstrap/site.yml.example --syntax-check

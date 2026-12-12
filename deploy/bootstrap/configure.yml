@@ -1,0 +1,168 @@
+---
+- name: Configure one project environment in AWX
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    scope: "{{ provider }}-{{ project_code }}-{{ environment_code }}"
+    inventory_name: "inv-{{ scope }}-{{ source_mode }}{{ '-' ~ region if source_mode == 'cloud' else '' }}"
+    ssh_name: "ssh-{{ scope }}"
+    source_name: "{{ 'cloud-api' if source_mode == 'cloud' else 'git-manual' }}"
+    cloud_prefix: "{{ 'bce' if provider == 'baidu' else 'volc' }}-{{ project_code }}-{{ environment_code }}-{{ region }}-"
+  tasks:
+    - name: Validate target and site settings
+      ansible.builtin.assert:
+        that:
+          - source_mode in ['git', 'ui', 'cloud']
+          - provider in ['baidu', 'volcengine']
+          - environment_code in ['prd', 'plf', 'stg']
+          - project_code is match('^[a-z0-9][a-z0-9-]*$')
+          - region is match('^[a-z0-9][a-z0-9-]*$')
+          - git_url is match('^https://') and 'gitlab.example.com' not in git_url
+          - git_username != 'REPLACE_WITH_DEPLOY_TOKEN_USER'
+          - source_mode == 'cloud' or manual_host is match('^[a-zA-Z0-9][a-zA-Z0-9.-]*$')
+          - source_mode != 'ui' or manual_address != '192.0.2.11'
+          - source_mode != 'cloud' or ('registry.example.com' not in inventory_image and inventory_image | length > 0)
+          - source_mode != 'cloud' or (pilot_instance_ids is sequence and pilot_instance_ids is not string and pilot_instance_ids | select('match', '^[a-zA-Z0-9-]+$') | list == pilot_instance_ids)
+    - name: Check credentials supplied by the administrator
+      ansible.builtin.assert:
+        that:
+          - lookup('env', 'CONTROLLER_HOST') | length > 0
+          - lookup('env', 'GITLAB_READ_TOKEN') | length > 0
+          - source_mode != 'cloud' or (lookup('env', 'CLOUD_ACCESS_KEY') | length > 0 and lookup('env', 'CLOUD_SECRET_KEY') | length > 0)
+        quiet: true
+      no_log: true
+    - name: Configure GitLab read credential
+      awx.awx.credential:
+        name: "{{ git_credential_name }}"
+        organization: "{{ organization }}"
+        credential_type: Source Control
+        inputs:
+          username: "{{ git_username }}"
+          password: "{{ lookup('env', 'GITLAB_READ_TOKEN') }}"
+      no_log: true
+    - name: Configure target SSH credential
+      awx.awx.credential:
+        name: "{{ ssh_name }}"
+        organization: "{{ organization }}"
+        credential_type: Machine
+        inputs:
+          username: "{{ ssh_username }}"
+          ssh_key_data: "{{ lookup('file', ssh_private_key_file, rstrip=False) }}"
+          ssh_key_unlock: "{{ lookup('env', 'SSH_KEY_PASSPHRASE') }}"
+      no_log: true
+    - name: Synchronize Git project
+      awx.awx.project:
+        name: "{{ git_project_name }}"
+        organization: "{{ organization }}"
+        scm_type: git
+        scm_url: "{{ git_url }}"
+        scm_branch: "{{ git_branch }}"
+        credential: "{{ git_credential_name }}"
+        update_project: true
+        wait: true
+    - name: Create inventory for this source
+      awx.awx.inventory:
+        name: "{{ inventory_name }}"
+        organization: "{{ organization }}"
+    - name: Create initial host in the UI-managed inventory
+      when: source_mode == 'ui'
+      block:
+        - name: Add pilot host
+          awx.awx.host:
+            name: "{{ manual_host }}"
+            inventory: "{{ inventory_name }}"
+            variables:
+              ansible_host: "{{ manual_address }}"
+              ansible_port: "{{ manual_port | int }}"
+        - name: Enroll host in the pilot group
+          awx.awx.group:
+            name: pilot
+            inventory: "{{ inventory_name }}"
+            hosts: ["{{ manual_host }}"]
+            preserve_existing_hosts: true
+    - name: Configure API credential type and inventory image
+      when: source_mode == 'cloud'
+      block:
+        - name: Define cloud credential fields
+          awx.awx.credential_type:
+            name: Cloud inventory AK/SK
+            kind: cloud
+            inputs:
+              fields:
+                - {id: access_key, label: Access key, type: string}
+                - {id: secret_key, label: Secret key, type: string, secret: true}
+              required: [access_key, secret_key]
+            injectors:
+              env:
+                CLOUD_ACCESS_KEY: !unsafe "{{ access_key }}"
+                CLOUD_SECRET_KEY: !unsafe "{{ secret_key }}"
+        - name: Store read-only cloud identity
+          awx.awx.credential:
+            name: "cloud-{{ scope }}"
+            credential_type: Cloud inventory AK/SK
+            organization: "{{ organization }}"
+            inputs:
+              access_key: "{{ lookup('env', 'CLOUD_ACCESS_KEY') }}"
+              secret_key: "{{ lookup('env', 'CLOUD_SECRET_KEY') }}"
+          no_log: true
+        - name: Register inventory execution environment
+          awx.awx.execution_environment:
+            name: cloud-inventory-ee
+            image: "{{ inventory_image }}"
+            credential: "{{ registry_credential | default(omit, true) }}"
+    - name: Configure inventory source
+      when: source_mode != 'ui'
+      awx.awx.inventory_source:
+        name: "{{ source_name }}"
+        inventory: "{{ inventory_name }}"
+        source: scm
+        source_project: "{{ git_project_name }}"
+        source_path: "{{ 'tools/cloud_inventory.py' if source_mode == 'cloud' else manual_source_path }}"
+        organization: "{{ organization }}"
+        credential: "{{ 'cloud-' ~ scope if source_mode == 'cloud' else omit }}"
+        execution_environment: "{{ 'cloud-inventory-ee' if source_mode == 'cloud' else omit }}"
+        source_vars: "{{ cloud_source_vars if source_mode == 'cloud' else {} }}"
+        overwrite: true
+        overwrite_vars: true
+      vars:
+        cloud_source_vars:
+          CLOUD_PROVIDER: "{{ provider }}"
+          CLOUD_PROJECT: "{{ project_code }}"
+          CLOUD_ENVIRONMENT: "{{ environment_code }}"
+          CLOUD_REGION: "{{ region }}"
+          PILOT_INSTANCE_IDS: "{{ pilot_instance_ids | join(',') }}"
+          ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED: "true"
+    - name: Sync selected source and wait for import
+      when: source_mode != 'ui'
+      awx.awx.inventory_source_update:
+        name: "{{ source_name }}"
+        inventory: "{{ inventory_name }}"
+        organization: "{{ organization }}"
+        wait: true
+        timeout: 600
+    - name: Create templates limited to the pilot hosts
+      awx.awx.job_template:
+        name: "{{ inventory_name }}-{{ item }}"
+        organization: "{{ organization }}"
+        inventory: "{{ inventory_name }}"
+        project: "{{ git_project_name }}"
+        job_type: run
+        playbook: "playbooks/{{ item }}.yml"
+        credentials: ["{{ ssh_name }}"]
+        forks: 1
+        become_enabled: false
+        limit: "{{ pilot_instance_ids | map('regex_replace', '^', cloud_prefix) | join(',') | default('pilot', true) if source_mode == 'cloud' else manual_host }}"
+      loop: [connectivity, node_report]
+    - name: Create team for this account and environment
+      awx.awx.team:
+        name: "ops-{{ scope }}"
+        organization: "{{ organization }}"
+    - name: Grant the team execute access to its two templates
+      awx.awx.role:
+        lookup_organization: "{{ organization }}"
+        teams: ["ops-{{ scope }}"]
+        role: execute
+        job_templates:
+          - "{{ inventory_name }}-connectivity"
+          - "{{ inventory_name }}-node_report"

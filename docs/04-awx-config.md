@@ -2,7 +2,7 @@
 
 | 要改什么 | 配置入口 | 本仓库的取值或操作 |
 |---|---|---|
-| Operator 版本、安装命名空间 | deploy/awx/operator/kustomization.yaml | 2.19.1、awx |
+| Operator 版本、安装命名空间 | deploy/awx/operator/operator-2.19.1.yaml | 2.19.1、awx |
 | Web、任务服务、访问方式 | deploy/awx/instance/awx.yaml 的 spec | 各 1 个副本、ClusterIP、无 Ingress；通过端口转发试用 |
 | 数据库地址、身份、TLS | 同命名空间的 awx-baidu-postgres Secret | CR 显式引用；用 postgres-secret.yaml.example 制作真实 Secret，type 为 unmanaged |
 | AWX 应用级设置 | UI 的 Settings，或 CR 的 spec.extra_settings | 初次沿用配套默认值。需声明式管理的 Django/AWX 设置可用 extra_settings；由此加载的设置在 UI 可能只读 |

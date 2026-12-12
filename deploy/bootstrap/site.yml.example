@@ -1,0 +1,26 @@
+---
+# One account/environment per run. Store the edited file as site.yml (ignored by Git).
+organization: Default
+git_url: https://gitlab.example.com/ops/awx-gitlab.git
+git_branch: main
+git_project_name: ops-ansible
+git_credential_name: gitlab-ops-read
+git_username: REPLACE_WITH_DEPLOY_TOKEN_USER
+
+project_code: demo
+environment_code: stg
+provider: baidu                  # baidu or volcengine
+region: bj                       # for example bj or cn-beijing
+source_mode: git                 # git, ui or cloud
+manual_source_path: inventory/baidu/demo/stg/manual.yml
+ssh_username: awxops
+ssh_private_key_file: ~/.ssh/awx_demo_stg
+# git/ui: set a single alias. In ui mode also fill in the target's IPv4 and port.
+manual_host: bce-demo-stg-01
+manual_address: 192.0.2.11
+manual_port: 22
+
+# cloud: provide the built image and one or two real instance IDs.
+inventory_image: registry.example.com/ops/awx-cloud-inventory:1
+registry_credential: ""          # AWX Container Registry credential if needed
+pilot_instance_ids: []

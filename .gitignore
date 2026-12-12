@@ -8,3 +8,4 @@ __pycache__/
 id_ed25519*
 *.kubeconfig
 deploy/awx/instance/postgres-secret.yaml
+deploy/bootstrap/site.yml
