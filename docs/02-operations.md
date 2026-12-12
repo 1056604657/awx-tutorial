@@ -12,6 +12,8 @@
 
 ## 加一台机器
 
+新项目可以手工维护主机，也可以在 AWX 点 Sync 直接调用百度云或火山云 API。建来源、挂凭据、定时刷新的步骤见[新项目清单接入](05-inventory.md)。
+
 **Git 管理清单（首选）**：在目标机授权该环境的登录公钥，核对服务器公钥并加入 ssh/known_hosts。编辑对应 manual.yml，例如在 pilot.hosts 下与第一台并列加入：
 
 ```yaml
@@ -67,7 +69,7 @@ cp playbooks/node_report.yml playbooks/disk_usage.yml
 | 生产变更 | PRD 模板 | 独立模板、固定库存和目标范围，先单机验证，再串行小批运行。需要审批时可在 Workflow 中加 Approval 节点 |
 | 重叠私网 | 两个 VPC 都有 10.0.0.8 | 使用各自能路由到正确 VPC 的执行实例组或网络入口；模板固定 Instance Group，必要时勾选 Prevent Instance Group Fallback，并用唯一 HostKeyAlias 核验目标 |
 
-云账号本身不能转发 SSH。若只通到运维 VPC，应请网络团队先打通一个 STG 子网，或把执行节点放在已连通的网络区域；用 Job 的实际执行位置验收。新增火山云时复用 Inventory 命名和角色，为火山云另配只读发现身份和解析器即可。
+云账号本身不能转发 SSH。若只通到运维 VPC，应请网络团队先打通一个 STG 子网，或把执行节点放在已连通的网络区域；用 Job 的实际执行位置验收。新增火山云时复用 Inventory 命名和角色，在清单来源选择 volcengine 和该账号只读凭据即可。
 
 ## 现场排错
 
@@ -82,4 +84,4 @@ cp playbooks/node_report.yml playbooks/disk_usage.yml
 | 巡检失败但 ping 成功 | 查看 Job 的 rc 和 stderr、脚本解释器、远端临时目录执行权限及依赖命令 |
 | 脚本没有更新 | 检查 MR 是否已合并、Project 是否 Successful、Job 的 SCM revision、模板所选 playbook |
 
-PoC 转为共享服务前，明确平台维护人，配置内网 TLS、数据库备份及恢复演练。备份范围含 AWX 数据库、Operator 管理的 secret_key 和数据库凭据；记录 Operator/AWX 版本与自定义资源。可用同版 Operator 的 AWXBackup/AWXRestore 做演练，确认恢复后 Inventory、凭据解密和一次 STG 作业均正常再升级。GitLab 只保存作业代码，无法单独恢复 AWX 的 UI 对象与凭据。
+PoC 转为共享服务前，明确平台维护人，配置内网 TLS、数据库备份及恢复演练。备份范围含 AWX 数据库、Operator 管理的 secret_key 和数据库凭据；记录 Operator/AWX 版本与自定义资源。由 DBA 对百度云 PostgreSQL 执行外部备份与恢复演练，配套恢复 AWX 的 SECRET_KEY，确认恢复后 Inventory、凭据解密和一次 STG 作业均正常再升级。GitLab 只保存作业代码，无法单独恢复 AWX 的 UI 对象与凭据。

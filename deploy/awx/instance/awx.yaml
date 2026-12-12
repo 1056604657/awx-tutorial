@@ -4,8 +4,8 @@ metadata:
   name: awx
   namespace: awx
 spec:
+  postgres_configuration_secret: awx-baidu-postgres
+  web_replicas: 1
+  task_replicas: 1
   service_type: ClusterIP
   ingress_type: none
-  postgres_storage_requirements:
-    requests:
-      storage: 8Gi

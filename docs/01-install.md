@@ -1,14 +1,14 @@
 # 从零安装 AWX 并运行第一台机器
 
-按顺序操作。下文以 GitLab 私有项目 awx-gitlab、AWX 命名空间 awx、项目 demo、STG 私网 Linux 为例。命令注明执行位置。首轮用 ClusterIP 加本机端口转发，无需域名。Operator 固定为 2.19.1，AWX、数据库和默认执行环境沿用该版本的配套值。首次上线前在本集群验证所用版本及镜像策略。
+按顺序操作。下文以 GitLab 私有项目 awx-gitlab、AWX 命名空间 awx、项目 demo、STG 私网 Linux 为例。命令注明执行位置。首轮用 ClusterIP 加本机端口转发，无需域名。Operator 固定为 2.19.1，AWX 和默认执行环境沿用该版本的配套值，数据库连接百度云上的外部 PostgreSQL。首次上线前在本集群验证所用版本及镜像策略。
 
 ## 1 · 先收集这些值
 
 | 谁提供 | 准备项 | 怎么验 |
 |---|---|---|
 | K8s 管理员 | 测试集群 context、能创建 CRD/RBAC/命名空间的账号、kubectl（带 kustomize）及 git | 在管理机运行下面的命令，确认当前 context 和节点 |
-| 存储管理员 | 可动态分配的默认 StorageClass，支持 RWO，至少可分配 8Gi 给 PostgreSQL | 查看默认类和配额。若无默认类，在 awx.yaml 的 spec 下填 postgres_storage_class: 实际类名 |
-| 平台管理员 | 节点有调度 AWX web、task、PostgreSQL、Operator 的 CPU/内存；能拉取清单引用的镜像 | PoC 可先预算约 4 vCPU、8 GiB 可用内存，再按调度事件和实际负载调整。内网集群提前准备镜像代理或镜像副本 |
+| 数据库管理员 | 百度云 PostgreSQL 可写节点的内网 DNS、端口、专用数据库和库所有者账号，开启 TLS | Operator 2.19.1 的配套测试版本为 PostgreSQL 15。核对现有主版本；从集群实际 Pod 出口放行到数据库端口，只读地址无法执行迁移 |
+| 平台管理员 | 节点有调度 AWX web、task、Operator 的 CPU/内存；能拉取清单引用的镜像 | PoC 可先预算约 4 vCPU、8 GiB 可用内存，再按调度事件和实际负载调整。内网集群提前准备镜像代理或镜像副本 |
 | GitLab 管理员 | 一个私有空项目、HTTPS clone 地址、仅 read_repository 的 Deploy Token | 从 AWX 项目同步所在网络可解析并访问 GitLab HTTPS；自签 CA 需同时建立信任 |
 | 主机负责人 | 一台 STG 私网 IP、SSH 端口、可登录的普通用户、Python 3、服务器 SSH 公钥 | 确认实际执行实例组/Pod 出口到目标端口有路由、安全组放行、返回路由，主机 sshd 正常。第二台稍后加入 |
 
@@ -17,7 +17,6 @@
 ```sh
 kubectl config current-context
 kubectl get nodes
-kubectl get storageclass
 kubectl auth can-i create customresourcedefinitions.apiextensions.k8s.io
 kubectl auth can-i create clusterroles.rbac.authorization.k8s.io
 ```
@@ -26,7 +25,7 @@ kubectl auth can-i create clusterroles.rbac.authorization.k8s.io
 
 ## 2 · 在 GitLab 建项目
 
-GitLab → New project → Create blank project → 命名 awx-gitlab → Private，空项目不要初始化 README。下载并解压本仓库。以下在解压出的 awx-gitlab 目录执行，把 URL 换成你们的 clone 地址。推送使用个人 GitLab 写权限。
+GitLab → New project → Create blank project → 命名 awx-gitlab → Private，空项目不要初始化 README。下载并解压本仓库的源码包。以下在含 README.md 的仓库根目录执行，把 URL 换成你们的 clone 地址。推送使用个人 GitLab 写权限。
 
 ```sh
 git init -b main
@@ -47,12 +46,34 @@ kubectl kustomize deploy/awx/operator > /tmp/awx-operator-install.yaml
 kubectl apply -f /tmp/awx-operator-install.yaml
 kubectl wait --for=condition=Established crd/awxs.awx.ansible.com --timeout=2m
 kubectl -n awx rollout status deployment/awx-operator-controller-manager --timeout=5m
-kubectl apply -f deploy/awx/instance/awx.yaml
-kubectl -n awx get awx,pod,pvc,svc
+```
+
+**先配置百度云 PostgreSQL**。这里按新装、专用空数据库处理。若上一版已经安装并有用户、凭据、模板或历史作业，先保留原实例、数据库、PVC 和 AWX 加密用的 SECRET_KEY。切换连接不会迁移数据；应先备份并在测试环境验证数据库恢复、SECRET_KEY 和作业，再安排切换。
+
+1. 在现有百度云 PostgreSQL 实例上创建专用数据库（示例 awx）和登录角色（示例 awx），让该角色拥有这个库并能在 public schema 建表、索引和执行迁移。使用数据库内网**读写地址**，核对 VPC 路由、DNS、数据库白名单和 NetworkPolicy。数据库密码按此版 Operator 文档避开单双引号和反斜杠。
+2. 在可信管理机、仓库根目录执行下列 Bash 命令。编辑器中填入实际地址、端口、库名、用户名和密码，只将连接信息应用到 awx 命名空间。复制出的文件含明文，已加入 .gitignore；也可通过你们现有的 Secret 管理流程预置同名 Secret。
+
+```bash
+(umask 077; cp deploy/awx/instance/postgres-secret.yaml.example deploy/awx/instance/postgres-secret.yaml)
+vi deploy/awx/instance/postgres-secret.yaml
+```
+
+示例选用 sslmode=require，要求 TLS 加密。它本身不保证校验服务器主机名。如要求校验服务器身份，先将百度云签发链提供给所有连接数据库的 AWX 容器及迁移任务的 libpq，让其能读取受信 CA（例如 PGSSLROOTCERT 指向挂载文件），host 使用证书匹配的域名，验证后将 sslmode 设为 verify-full。
+
+```bash
+(
+  set -eu
+  secret=deploy/awx/instance/postgres-secret.yaml
+  if grep -q REPLACE_WITH "$secret"; then echo '请先填写实际的数据库连接信息'; exit 1; fi
+  kubectl apply --server-side -f "$secret"
+  test "$(kubectl -n awx get secret awx-baidu-postgres -o jsonpath='{.data.type}' | base64 -d)" = unmanaged
+  kubectl apply -f deploy/awx/instance/awx.yaml
+)
+kubectl -n awx get awx,pod,svc
 kubectl -n awx get pods -w
 ```
 
-控制器清单含 awx 命名空间。第一次下载镜像及初始化数据库可能花数分钟，Ctrl-C 只结束观察。等 PostgreSQL PVC 为 Bound、数据库和 awx-web、awx-task Pod 均 Ready，迁移 Job 若存在应 Completed，然后执行：
+控制器清单含 awx 命名空间。第一次下载镜像及初始化数据库可能花数分钟，Ctrl-C 只结束观察。等 awx-web、awx-task Pod 均 Ready，迁移 Job 若存在应 Completed，然后执行：
 
 ```sh
 kubectl -n awx rollout status deployment/awx-web --timeout=10m
@@ -68,12 +89,21 @@ kubectl -n awx port-forward --address 127.0.0.1 svc/awx-service 8043:80
 
 ```sh
 kubectl -n awx get events --sort-by=.lastTimestamp
-kubectl -n awx get pods,pvc
+kubectl -n awx get pods
 kubectl -n awx describe awx awx
 kubectl -n awx logs deployment/awx-operator-controller-manager -c awx-manager --tail=150
 ```
 
-PVC Pending 查看 `kubectl -n awx describe pvc <名称>` 的 provisioner/配额事件；Pod Pending 检查资源、污点和 PVC；ImagePullBackOff 查看失败的**具体镜像**、仓库可达性和 pull secret；UI 可用但作业一直 Pending 时检查 task Pod、实例组容量和 EE 拉取。保留数据库 PVC 和 Operator 生成的 Secret。
+首次验收时，核对 CR 引用的 Secret，并让运行中的 AWX 从已配置的数据库读回连接信息。以下 Django 查询只输出库名、账号和服务器地址。与 DBA 提供的连接信息或会话记录比对；检查 `kubectl -n awx get sts,pvc`，本次新装不应产生 AWX PostgreSQL StatefulSet/PVC。
+
+```sh
+kubectl -n awx get awx awx -o jsonpath='{.spec.postgres_configuration_secret}'
+kubectl -n awx exec deploy/awx-task -c awx-task -- awx-manage shell -c 'from django.db import connection; c=connection.cursor(); c.execute("SELECT current_database(), current_user, inet_server_addr()"); print(c.fetchone())'
+```
+
+数据库超时优先检查数据库白名单是否放行 Pod 的**实际出口地址**；认证失败检查库名、用户名、密码与 TLS；迁移报 permission denied 检查目标 schema 的所有者和建表权限。Pod Pending 查调度资源，ImagePullBackOff 查具体镜像和镜像仓库访问权限。数据库由 DBA 负责备份，另需备份 AWX 的 SECRET_KEY 等 K8s Secret。
+
+配套说明见 [AWX 配置与执行环境](04-awx-config.md) 和 [Operator 2.19.1 外部 PostgreSQL 规范](https://github.com/ansible/awx-operator/blob/2.19.1/docs/user-guide/database-configuration.md)。
 
 ## 4 · 把第一台机器的两个方向的信任配好
 

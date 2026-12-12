@@ -7,3 +7,4 @@ __pycache__/
 *.key
 id_ed25519*
 *.kubeconfig
+deploy/awx/instance/postgres-secret.yaml
