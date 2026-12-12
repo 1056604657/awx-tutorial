@@ -1,6 +1,6 @@
 # 从零安装 AWX 并运行第一台机器
 
-按顺序操作。下文以 GitLab 私有项目 awx-gitlab、AWX 命名空间 awx、项目 demo、STG 私网 Linux 为例。命令注明执行位置。首轮用 ClusterIP 加本机端口转发，无需域名。Operator 固定为 2.19.1，AWX 和默认执行环境沿用该版本的配套值，数据库连接百度云上的外部 PostgreSQL。首次上线前在本集群验证所用版本及镜像策略。
+初次使用请先读[管理机安装、密钥和批量测试](00-start.md)。已导入私有项目可跳过第 2 节。下文以 GitLab 私有项目 awx-gitlab、AWX 命名空间 awx、项目 demo、STG 私网 Linux 为例。命令注明执行位置。首轮用 ClusterIP 加本机端口转发，无需域名。Operator 固定为 2.19.1，AWX 和默认执行环境沿用该版本的配套值，数据库连接百度云上的外部 PostgreSQL。首次上线前在本集群验证所用版本及镜像策略。
 
 ## 1 · 先收集这些值
 
@@ -58,7 +58,7 @@ pg_file=deploy/awx/instance/postgres-secret.yaml
 vi "$pg_file"
 ```
 
-示例选用 sslmode=require，要求 TLS 加密。它本身不保证校验服务器主机名。如要求校验服务器身份，先将百度云签发链提供给所有连接数据库的 AWX 容器及迁移任务的 libpq，让其能读取受信 CA（例如 PGSSLROOTCERT 指向挂载文件），host 使用证书匹配的域名，验证后将 sslmode 设为 verify-full。
+示例选用 sslmode=require，要求 TLS 加密。它本身不保证校验服务器主机名。如要求校验服务器身份，本版 Operator 会为 verify-full 指定容器的系统 CA bundle。使用与证书匹配的域名，确认服务端支持该方式后设置 sslmode 为 verify-full。对于百度云或 GitLab 私有 CA，向管理员索取签发链的 PEM 公共证书，合并为 trust-chain.pem。在 Operator 已创建 awx 命名空间后、创建 AWX 实例前执行 `kubectl -n awx create secret generic awx-trust --from-file=bundle-ca.crt=trust-chain.pem`，并在 awx.yaml 的 spec 中加 `bundle_cacert_secret: awx-trust`。
 
 ```bash
 (

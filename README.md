@@ -2,7 +2,11 @@
 
 **首次目标**：同事用个人账号登录 AWX，在一个项目的 STG 环境选中一台 Linux 主机，运行连通性检查和只读巡检，然后加入第二台做串行批处理。示例中的 demo、地址和实例 ID 都需要替换。PRD、PLF 清单初始为空。
 
-**安装入口**在 [deploy/README.md](deploy/README.md)。其中列出了全部部署文件、需要填写的现场参数，以及从安装 UI 到同步库存、运行作业的验收步骤。
+**首次使用从这里开始 → [从空白管理机到两台 STG 主机批量巡检](docs/00-start.md)**
+
+在这里按顺序完成 Ansible 安装、GitLab 导入、生成 SSH 密钥和两台主机授权。命令行验证后，按手册部署 AWX，选择手工点 Launch 或用 `-e run_smoke=true` 自动运行并核对两台主机结果。手工清单、百度 BCC 和火山 ECS 使用同一对巡检模板。
+
+[部署文件清单及初始化](deploy/README.md) · [完整手工安装步骤](docs/01-install.md) · [团队加机与脚本操作](docs/02-operations.md)
 
 ## 从命令行运行同一个 playbook
 
@@ -11,6 +15,7 @@
 ```bash
 git clone https://github.com/1056604657/awx-tutorial.git
 cd awx-tutorial
+# 写入真实主机数据前，按首次使用手册把 origin 切换到私有 GitLab。
 ansible --version
 ```
 
@@ -70,7 +75,9 @@ GitLab 存作业定义、已核对的服务器公钥和清单。AWX 的 **Projec
 ```text
 .gitlab-ci.yml                         # 基础校验，有 GitLab Runner 时自动运行
 ansible.cfg                            # SSH 校验、并发、角色查找路径
-deploy/awx/operator/kustomization.yaml # 在集群安装固定版本控制器
+deploy/install.sh                      # 安装 AWX 并等待实例就绪
+deploy/awx/operator/                   # 固定版本控制器、CRD 与授权资源
+deploy/bootstrap/                      # 每个环境的 AWX 参数、初始化与作业验收
 deploy/awx/instance/awx.yaml           # AWX 实例、外部 PostgreSQL Secret 引用与副本数
 deploy/awx/instance/postgres-secret.yaml.example  # 百度云数据库连接模板
 accounts/baidu/demo/stg.json           # 项目、环境、地域、纳管实例 ID
@@ -85,6 +92,7 @@ roles/node_report/
   tasks/main.yml                       # 执行与回显
   files/node_report.sh                 # 随角色传到目标主机的脚本
 ssh/known_hosts                        # 已核对的服务器公钥，以主机别名索引
+tools/prepare-target.sh                # 在目标机创建用户并授权登录公钥
 tools/validate.sh                      # 本地和 CI 共用的解析与语法检查
 deploy/inventory-ee/Dockerfile          # 运行云发现脚本的执行环境
 tools/cloud_inventory.py                # AWX 直接同步 BCC / ECS

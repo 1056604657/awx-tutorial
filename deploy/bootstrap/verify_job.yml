@@ -1,0 +1,29 @@
+---
+- name: Launch the limited template and wait for completion
+  awx.awx.job_launch:
+    name: "{{ inventory_name }}-{{ check_name }}"
+    organization: "{{ organization }}"
+    wait: true
+    timeout: 600
+  register: pilot_job
+
+- name: Read per-host results from the completed job
+  ansible.builtin.set_fact:
+    summaries: >-
+      {{ query('awx.awx.controller_api', 'jobs/' ~ pilot_job.id ~ '/job_host_summaries/',
+               return_all=true) }}
+  retries: 5
+  delay: 2
+  until: summaries | length >= target_names | length
+
+- name: Check exact membership and successful task counts
+  ansible.builtin.assert:
+    that:
+      - summaries | map(attribute='host_name') | sort == target_names | sort
+      - summaries | selectattr('failed') | list | length == 0
+      - summaries | selectattr('dark') | list | length == 0
+      - summaries | selectattr('ok', 'lt', required_tasks | int) | list | length == 0
+    success_msg: "{{ check_name }} Job {{ pilot_job.id }} passed on {{ target_names | join(', ') }}"
+    fail_msg: "Check Job {{ pilot_job.id }} and compare host results with {{ target_names | join(', ') }}"
+  vars:
+    required_tasks: "{{ 1 if check_name == 'connectivity' else 2 }}"

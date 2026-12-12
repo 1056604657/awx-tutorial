@@ -2,6 +2,8 @@
 
 本目录用于在**现有 Kubernetes 集群**安装 AWX 24.6.1（Operator 2.19.1），连接**现有百度云 PostgreSQL**，并为一个项目环境配置 GitLab、主机清单、SSH 凭据和两个只读作业模板。试点通过 ClusterIP 和本机端口转发访问 UI。按下文从仓库根目录执行。
 
+初次安装 Ansible 或准备密钥请先阅读[从零到两台主机的操作步骤](../docs/00-start.md)。
+
 ## 部署所需文件
 
 | 仓库路径（相对于 deploy/） | 用途 | 谁准备或填写 |
@@ -13,6 +15,7 @@
 | [awx/instance/awx.yaml](awx/instance/awx.yaml) | AWX 实例、副本数、访问方式和数据库 Secret 引用 | 随仓库提供，Operator 据此创建和管理 Web、Task 等组件 |
 | [bootstrap/site.yml.example](bootstrap/site.yml.example) | 一个项目环境的参数，包括 Git、SSH、清单来源、地域和试点主机 | 管理员填本地副本，可按账号保存多份在仓库外 |
 | [bootstrap/configure.yml](bootstrap/configure.yml)、[requirements.yml](bootstrap/requirements.yml) | 用 AWX 官方模块创建项目、凭据、库存、相应来源、模板及执行团队 | 在能访问 AWX API 的管理机上执行 |
+| [bootstrap/verify_job.yml](bootstrap/verify_job.yml) | 依次运行连通和巡检作业，读取每台主机的结果 | 通过 run_smoke=true 启用 |
 | [inventory-ee/Dockerfile](inventory-ee/Dockerfile) | 在配套的 AWX 执行镜像中安装百度 BCC 和火山 ECS SDK | 云 API 模式下构建一次并推至自己的镜像仓库 |
 
 运行内容也随**同一个 Git 仓库**交付。手工清单在 [inventory/](../inventory/)，实时发现入口是 [tools/cloud_inventory.py](../tools/cloud_inventory.py)，百度分页实现复用 [tools/baidu/snapshot.py](../tools/baidu/snapshot.py)。两个模板执行 [playbooks/](../playbooks/) 和 [roles/](../roles/) 中的内容。SSH 信任配置在 [ssh/known_hosts](../ssh/known_hosts)。本地 CLI 和 AWX 共用这些文件，请克隆整个仓库。
@@ -58,12 +61,14 @@ vi "$site_file"
 ansible-galaxy collection install -r deploy/bootstrap/requirements.yml
 ```
 
+Git 和 UI 模式都用 manual_host 指定第一台。两台验收时，按 site.yml.example 中的注释填写 additional_hosts。每次重跑会按这些别名重设模板 Limit。
+
 填写真实 git_url、git_branch、git_username、ssh_username、ssh_private_key_file。organization 默认为现有的 Default。project_code、environment_code、provider 和 region 标识这份库存所属的项目、环境、云和地域。
 
 | source_mode | 还要填哪些内容 | 如何添加下一台 |
 |---|---|---|
 | git | 设置 manual_source_path、manual_host，在 Git 清单中填写实际 IP、端口，组名 pilot | 修改清单提 MR，先同步 Project，再同步 Source |
-| ui | 填 manual_host、manual_address、manual_port，初始化会添加首台主机 | 到该 Inventory 的 pilot 组中 Add Host |
+| ui | 填 manual_host、manual_address、manual_port，初始化会添加首台和 additional_hosts 列出的主机 | 到该 Inventory 的 pilot 组中 Add Host |
 | cloud | 设置 provider 为 baidu 或 volcengine，填 region、inventory_image；首次可让 pilot_instance_ids 保持空列表以发现主机，验收时填入一两台真实实例 ID | 在 AWX 点 Sync 或设置 Schedule。所有运行中实例进 cloud_discovered，纳入 pilot 的机器才会被两份试点作业选中 |
 
 **云 API 模式另需准备镜像和账号**。按下面命令把镜像推到集群可拉取的仓库，并将同一镜像地址填进 site.yml。私有仓库需要认证时，先在 AWX Credentials 创建 Container Registry 凭据，把该凭据的名称填在 registry_credential。已有配套镜像时可直接填写地址。百度账号使用能列举 BCC 的只读凭据，火山账号使用能执行 ECS DescribeInstances 的只读凭据。
@@ -95,7 +100,7 @@ read -rsp '当前云账号只读 SK: ' CLOUD_SECRET_KEY; echo
 export CLOUD_ACCESS_KEY CLOUD_SECRET_KEY
 ```
 
-执行以下命令并检查 PLAY RECAP。初始化会按配置名称创建或更新 AWX 对象、同步 Git 和相应的 Inventory Source；它不会启动远端脚本。给已有环境初始化前请核对名称和凭据所属账号。
+以下命令按配置名称创建或更新 AWX 对象、同步 Git 和相应的 Inventory Source。给已有环境初始化前请核对名称和凭据所属账号。要同时在目标主机执行连通检查和只读巡检，在 ansible-playbook 命令末尾追加 `-e run_smoke=true`。自动验收会比对实际与预期主机名单，云模式应先填好 pilot_instance_ids。
 
 ```bash
 ansible-playbook -i localhost, deploy/bootstrap/configure.yml -e @deploy/bootstrap/site.yml

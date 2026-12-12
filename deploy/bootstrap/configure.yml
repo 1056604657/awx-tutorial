@@ -4,6 +4,15 @@
   connection: local
   gather_facts: false
   vars:
+    # Preserve the original single-host site.yml format.
+    first_host:
+      name: "{{ manual_host }}"
+      address: "{{ manual_address | default('') }}"
+      port: "{{ manual_port | default(22) }}"
+    manual_targets: "{{ [first_host] + (additional_hosts | default([])) }}"
+    target_names: >-
+      {{ pilot_instance_ids | map('regex_replace', '^', cloud_prefix) | list
+         if source_mode == 'cloud' else manual_targets | map(attribute='name') | list }}
     scope: "{{ provider }}-{{ project_code }}-{{ environment_code }}"
     inventory_name: "inv-{{ scope }}-{{ source_mode }}{{ '-' ~ region if source_mode == 'cloud' else '' }}"
     ssh_name: "ssh-{{ scope }}"
@@ -20,10 +29,27 @@
           - region is match('^[a-z0-9][a-z0-9-]*$')
           - git_url is match('^https://') and 'gitlab.example.com' not in git_url
           - git_username != 'REPLACE_WITH_DEPLOY_TOKEN_USER'
-          - source_mode == 'cloud' or manual_host is match('^[a-zA-Z0-9][a-zA-Z0-9.-]*$')
-          - source_mode != 'ui' or manual_address != '192.0.2.11'
           - source_mode != 'cloud' or ('registry.example.com' not in inventory_image and inventory_image | length > 0)
-          - source_mode != 'cloud' or (pilot_instance_ids is sequence and pilot_instance_ids is not string and pilot_instance_ids | select('match', '^[a-zA-Z0-9-]+$') | list == pilot_instance_ids)
+          - >-
+            source_mode != 'cloud' or
+            (pilot_instance_ids is sequence and pilot_instance_ids is not string
+             and pilot_instance_ids | select('match', '^[a-zA-Z0-9-]+$') | list == pilot_instance_ids)
+    - name: Validate the complete job limit
+      ansible.builtin.assert:
+        that:
+          - target_names | unique | length == target_names | length
+          - target_names | select('match', '^[a-zA-Z0-9][a-zA-Z0-9.-]*$') | list == target_names
+          - target_names | intersect(['pilot', 'all', 'ungrouped', 'cloud_discovered', 'localhost']) | length == 0
+          - not (run_smoke | default(false) | bool) or target_names | length > 0
+        fail_msg: "检查目标别名是否重复、与组名冲突或为空。自动验收至少需要一个目标。"
+    - name: Check UI host addresses
+      when: source_mode == 'ui'
+      ansible.builtin.assert:
+        that:
+          - item.address | default('') | length > 0
+          - item.address not in ['192.0.2.11', '192.0.2.12']
+          - 0 < (item.port | default(22) | int) < 65536
+      loop: "{{ manual_targets if source_mode == 'ui' else [] }}"
     - name: Check credentials supplied by the administrator
       ansible.builtin.assert:
         that:
@@ -65,21 +91,22 @@
       awx.awx.inventory:
         name: "{{ inventory_name }}"
         organization: "{{ organization }}"
-    - name: Create initial host in the UI-managed inventory
+    - name: Set up the UI-managed inventory
       when: source_mode == 'ui'
       block:
         - name: Add pilot host
           awx.awx.host:
-            name: "{{ manual_host }}"
+            name: "{{ item.name }}"
             inventory: "{{ inventory_name }}"
             variables:
-              ansible_host: "{{ manual_address }}"
-              ansible_port: "{{ manual_port | int }}"
+              ansible_host: "{{ item.address }}"
+              ansible_port: "{{ item.port | default(22) | int }}"
+          loop: "{{ manual_targets }}"
         - name: Enroll host in the pilot group
           awx.awx.group:
             name: pilot
             inventory: "{{ inventory_name }}"
-            hosts: ["{{ manual_host }}"]
+            hosts: "{{ target_names }}"
             preserve_existing_hosts: true
     - name: Configure API credential type and inventory image
       when: source_mode == 'cloud'
@@ -122,7 +149,7 @@
         organization: "{{ organization }}"
         credential: "{{ 'cloud-' ~ scope if source_mode == 'cloud' else omit }}"
         execution_environment: "{{ 'cloud-inventory-ee' if source_mode == 'cloud' else omit }}"
-        source_vars: "{{ cloud_source_vars if source_mode == 'cloud' else {} }}"
+        source_vars: "{{ cloud_source_vars if source_mode == 'cloud' else omit }}"
         overwrite: true
         overwrite_vars: true
       vars:
@@ -152,7 +179,7 @@
         credentials: ["{{ ssh_name }}"]
         forks: 1
         become_enabled: false
-        limit: "{{ pilot_instance_ids | map('regex_replace', '^', cloud_prefix) | join(',') | default('pilot', true) if source_mode == 'cloud' else manual_host }}"
+        limit: "{{ target_names | join(',') | default('pilot', true) }}"
       loop: [connectivity, node_report]
     - name: Create team for this account and environment
       awx.awx.team:
@@ -166,3 +193,9 @@
         job_templates:
           - "{{ inventory_name }}-connectivity"
           - "{{ inventory_name }}-node_report"
+    - name: Run and verify read-only jobs when explicitly requested
+      ansible.builtin.include_tasks: verify_job.yml
+      loop: [connectivity, node_report]
+      loop_control:
+        loop_var: check_name
+      when: run_smoke | default(false) | bool

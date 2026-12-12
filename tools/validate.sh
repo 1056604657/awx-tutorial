@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 export ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED=true
+bash -n tools/prepare-target.sh
+test -x tools/cloud_inventory.py
 for source in inventory/*/*/*/*.yml; do
   ansible-inventory -i "$source" --list >/dev/null
 done

@@ -4,6 +4,8 @@
 
 平台管理员维护 AWX、实例组、凭据和模板；项目维护者向 GitLab 提 MR，评审者检查主机范围、脚本行为和输出。给执行同事建个人账号，加入项目对应的 Team，在指定 Job Template 的 Access 页添加该 Team 的 Execute 角色；让一名普通成员实际登录，确认能启动 STG 模板并查看自己的作业结果。PRD 模板单独授权，GitLab main 使用保护分支与代码评审。能修改 playbook 的人能影响使用对应 Machine Credential 的目标机，应只让受信任的维护者合并。
 
+使用自动初始化的环境，请同时更新本地 site.yml 的 additional_hosts 或 pilot_instance_ids。下一次初始化会据此生成模板 Limit。可按[双机验收第 6 节](00-start.md)触发自动复测。
+
 ## 值班同事运行一次巡检
 
 1. 打开 Templates，核对模板名里的项目和环境。在详情确认 Inventory 和 Limit，对照本次工单的主机。

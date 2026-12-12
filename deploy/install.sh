@@ -30,9 +30,11 @@ data = s.get("data", {})
 plain = s.get("stringData", {})
 keys = ("host", "port", "database", "username", "password", "type")
 values = {k: plain.get(k, base64.b64decode(data.get(k, "")).decode()) for k in keys}
-invalid = [k for k, v in values.items() if not v.strip() or "REPLACE_WITH" in v]
+invalid = [k for k, v in values.items() if not isinstance(v, str) or not v.strip() or "REPLACE_WITH" in v]
 if invalid:
     sys.exit("数据库 Secret 字段缺失或仍为占位符: " + ", ".join(invalid))
+if any(c in values["password"] for c in (chr(34), chr(39), chr(92), chr(10), chr(13))):
+    sys.exit("数据库密码含当前 Operator 配置模板不支持的引号、反斜杠或换行符")
 if values["type"] != "unmanaged":
     sys.exit("请按样例配置外部可写数据库连接")
 if not values["port"].isdigit() or not 0 < int(values["port"]) < 65536:
