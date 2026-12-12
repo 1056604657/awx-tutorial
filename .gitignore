@@ -9,3 +9,9 @@ id_ed25519*
 *.kubeconfig
 deploy/awx/instance/postgres-secret.yaml
 deploy/bootstrap/site.yml
+# Local AWX keys belong in ~/.ssh, never in this checkout.
+awx_pilot_ansible*
+awx_*_stg*
+awx_*_prd*
+awx_*_plf*
+.ssh/

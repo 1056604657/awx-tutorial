@@ -77,13 +77,12 @@ ssh-keygen -t ed25519 -f ~/.ssh/awx_demo_stg -C awx-demo-stg
 cat ~/.ssh/awx_demo_stg.pub
 ```
 
-目标机由管理员预置普通账号 ansible，确认 home、登录 shell 和 sshd 公钥登录可用。以 **ansible 用户** 执行下列命令，把示例整行换成刚生成的真实公钥，保留原有授权。PoC 两个作业均无需 sudo。
+目标机由管理员预置普通账号 ansible，确认 home、登录 shell 和 sshd 公钥登录可用。采用本地授权时，管理员进入已审核的 [prepare-target.sh](../tools/prepare-target.sh) 所在目录执行下列命令，提示时粘贴上面 `cat` 输出的登录公钥。重复执行不会重复授权。两个巡检作业均无需 sudo。
 
 ```sh
-install -d -m 700 ~/.ssh
-printf '%s\n' 'restrict ssh-ed25519 AAAA替换为实际公钥 awx-demo-stg' >> ~/.ssh/authorized_keys
-chmod 600 ~/.ssh/authorized_keys
 command -v python3
+sudo install -D -o root -g root -m 0644 ./prepare-target.sh /opt/awx/prepare-target.sh
+sudo -H -u ansible bash /opt/awx/prepare-target.sh bce-demo-stg-01
 ```
 
 **AWX 如何认出目标机**。让管理员通过云控制台等可信通道在目标机读取 sshd 的公钥及其指纹：
@@ -170,6 +169,8 @@ docker push "$IMAGE"
 
 ### 初始化项目
 
+从双机试点扩容的管理员，请先完成[填项目参数](#填项目参数)，用本节下方「保留原试点项目」里的三台机器示例更新参数文件，再执行下面的命令。
+
 保持首页的端口转发，继续在已激活虚拟环境的终端运行。已有密码管理工具时可由它注入下列环境变量。SSH_KEY_PASSPHRASE 仅用于有口令的 SSH 私钥。
 
 ```bash
@@ -208,7 +209,30 @@ additional_hosts:
     port: 22
 ```
 
-试点生成的两个目标使用 inventory/pilot.yml。转入正式环境后，后续配置使用自己的 site.yml。
+<details>
+<summary>保留原试点项目，改用 site.yml 持续管理 A、B、C</summary>
+
+若已按团队手册把 C 加入 `inventory/pilot.yml`，复制示例后按下面的值**替换**同名字段，保留其他默认项。仍要填写自己的 `git_url` 和 `git_username`，传入原项目只读令牌和试点私钥口令。确认要保留的主机都在名单内，再执行本节的 configure.yml 命令。以后维护该文件，不再由 `./start test` 重设目标。
+
+```yaml
+git_project_name: pilot-ansible
+git_credential_name: pilot-gitlab-read
+project_code: pilot
+environment_code: stg
+provider: baidu
+source_mode: git
+manual_source_path: inventory/pilot.yml
+manual_host: machine-a
+additional_hosts:
+  - name: machine-b
+  - name: machine-c
+ssh_username: ansible
+ssh_private_key_file: ~/.ssh/awx_pilot_ansible
+```
+
+</details>
+
+转入正式环境后，每个项目和账号环境使用自己的 site.yml。
 
 </details>
 

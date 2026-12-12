@@ -2,6 +2,8 @@
 
 第一次部署请从[仓库首页](../README.md)开始。A、B 是试点机器。这里从同事接手后的第一次执行讲起。
 
+要接入新主机时，直接看[加一台机器](#加一台机器)。
+
 ## 选择机器执行脚本
 
 打开 AWX → Templates，找对应项目和环境的 `run_script`，点火箭按钮。在 Limit 填 `machine-a` 或 `machine-a,machine-b`，下一页选脚本，核对清单和凭据后再 Launch。默认 `hello` 只打印主机名和账号，`disk` 只运行一次 `df -Pk /`。在 Jobs 对照每个别名的实际输出。**没有匹配主机不算成功。**
@@ -125,28 +127,88 @@ ansible-playbook -i inventory/pilot.yml -u ansible playbooks/initialize.yml --li
 
 ## 加一台机器
 
-为每个新环境单独运行 `ssh-keygen -t ed25519 -f ~/.ssh/awx_payments_stg`。由账号团队通过受管平台把登录公钥分发到已批准的 ansible。若允许本地登记，可将原始 .pub 和 tools/prepare-target.sh 放到目标机，在 ansible 的终端执行 `bash prepare-target.sh payments-stg-01 < awx_payments_stg.pub`。在可信通道核实输出的服务器指纹，把以别名开头的最后一行加进私有仓库 ssh/known_hosts。将本环境的私钥、口令和登录用户名 ansible 配到 AWX Machine 凭据。
+**先判断要不要生成新密钥。** 同一项目、云账号、环境和权限范围内，新机沿用已有的登录公钥及 AWX Machine 凭据。每台服务器必须有自己独立的主机密钥。新账号、新项目或 STG 切换到 PRD、PLF 时，单独生成登录密钥并创建独立凭据。不要在云镜像里固化主机私钥，也不要复制员工的 SSH 目录。
 
-新项目可以手工维护主机，也可以在 AWX 点 Sync 直接调用百度云或火山云 API。建来源、挂凭据、定时刷新的步骤见[新项目清单接入](advanced.md)。
+下面按**在 A、B 同一个测试环境里新增 C** 操作。只验收 C，保留 A、B 原有授权。
 
-**Git 管理清单（首选）**：在目标机授权该环境的登录公钥，核对服务器公钥并加入 ssh/known_hosts。编辑对应 manual.yml，例如在 pilot.hosts 下与第一台并列加入：
+### 1. 在 C 的云控制台查身份
+
+让网络同事放行实际执行 AWX 作业的网络出口到 C 的内网 SSH 端口。按[首页 2.1](../README.md#21-在-a-和-b-上分别检查普通账号)在 C 检查 SSH、Python 3 和普通账号。记下内网 IP、端口、服务器公钥和指纹。Git 和手动方式下，清单别名示例为 `machine-c`。云 API 方式必须先同步资产，使用 AWX 返回的完整别名。
+
+### 2. 让 C 接受本环境的登录公钥
+
+在 A 上用原管理账号执行以下命令。它们只读取已有的试点公钥。正式环境要换成对应项目的 `.pub` 文件。
+
+```bash
+ssh-keygen -lf ~/.ssh/awx_pilot_ansible.pub
+awk '{print "restrict", $1, $2, "awx-pilot-ansible"}' ~/.ssh/awx_pilot_ansible.pub
+```
+
+把第二行命令输出的完整公钥通过公司平台登记到 C 的 `ansible` 账号。没有账号或允许本地登记时，照[首页 2.4](../README.md#24-生成-ssh-密钥并给两台机器授权)的手工分支只处理 C，换成 C 的别名。用 C 上的授权记录核对**登录公钥**指纹。原始 `.pub` 和带 `restrict` 的单行公钥均可交给 [prepare-target.sh](../tools/prepare-target.sh)，它会限制转发和终端功能。若公司使用统一账号服务，以平台支持的授权策略为准。
+
+### 3. 让 AWX 认出 C
+
+在 A 的**私有 GitLab 仓库**根目录执行。脚本只更新本地 `ssh/known_hosts`，不会连接 C、改变登录授权或扩大作业范围。
+
+```bash
+git switch main
+git pull --ff-only
+git switch -c inventory/add-machine-c
+./start trust-host
+```
+
+输入别名 `machine-c`，再粘贴 C 上 `cat /etc/ssh/ssh_host_ed25519_key.pub` 输出的整行。对照 C 的 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 输出，指纹一致才输入 `yes`。主机别名是 AWX Hosts 里的 Name，必须与 `ssh/known_hosts` 第一列完全一致。非 22 端口也使用这个别名，由 Inventory 另行指定端口。
+
+### 4. 选择一种方式加到清单
+
+**Git 清单（首页试点）**。在 `inventory/pilot.yml` 的 `pilot.hosts` 下，与 `machine-b` 同级增加下面三行。IP 换成实际内网地址。正式环境改相应的 `manual.yml`。
 
 ```yaml
-        payments-stg-02:
-          ansible_host: 192.0.2.12  # 换成真实地址
+        machine-c:
+          ansible_host: 192.0.2.13
           ansible_port: 22
 ```
 
-提 MR，确认项目、环境、别名、端口和 IP。合并后在 AWX **先 Sync Project，再 Sync Inventory Source**。点 Hosts 和 pilot 核对清单。管理员复制单机连通模板，把 Limit 改为 payments-stg-02 验证；两台均通过后，把两份试点模板的 Limit 改为 `payments-stg-01,payments-stg-02`。作业按 `serial: 1` 逐台运行，遇到失败停止下一批。删除主机时也走 MR 和同步，并从模板 Limit 移除别名；退役时一并撤销登录授权和信任记录。
+```bash
+git add ssh/known_hosts inventory/pilot.yml
+git --no-pager diff --cached
+```
 
-**直接在 UI 手动加**：新建独立 Inventory，如 inv-baidu-payments-stg-ui。进入 Groups → Add 建 pilot，再在该组的 Hosts 页 Add New Host（或先在 Inventory 的 Hosts 新建，再在组内 Add Existing Host）。Name 用唯一别名，Variables 如下。此库存由 UI 维护，不配置覆盖式 Project Source。
+**AWX 手工清单**。使用独立的 UI 清单，进入 Inventories → 对应库存 → Groups → pilot → Hosts → Add New Host，Name 填 `machine-c`，Variables 填下面两行。不要在开启 Overwrite 的 Git 或云同步库存中手动加机。
 
 ```yaml
-ansible_host: 192.0.2.12
+ansible_host: 192.0.2.13
 ansible_port: 22
 ```
 
-照常安装登录公钥，将以该别名索引的服务器公钥合入 Git 并 Sync Project。复制模板并让它使用这个 Inventory、同环境 Machine Credential 和该别名的 Limit。UI 加机无需改 Git 清单。团队应明确每份库存的维护人，避免同台机器长期在两个来源更新。
+**百度云或火山云 API 清单**。按[管理员参考](advanced.md)用只读云凭据同步。发现的机器先在 `cloud_discovered`，完成 SSH 授权后再将审核通过的实例 ID 加入 `pilot_instance_ids`，或通过 Source 的 `PILOT_INSTANCE_IDS` 维护。只发现资产不会分发 SSH 公钥，也不会自动授权作业。
+
+UI 和 API 方式在 Git 中只需执行 `git add ssh/known_hosts`，再用 `git --no-pager diff --cached` 核对。以上各方式都要将修改合入私有仓库。
+
+```bash
+git commit -m "Enroll the reviewed host and SSH identity"
+git push -u origin HEAD
+```
+
+在 GitLab 创建 MR。合入 main 后在 AWX 先 Sync Project，再对有来源的清单 Sync Inventory Source。确认 Hosts 里能看到 C，IP、端口和 pilot 组归属都正确。
+
+### 5. 在 AWX 单独验收 C，再开放日常作业
+
+1. 由管理员复制同环境的 `connectivity` 模板，选择 C 所在的 Inventory 和该环境的 Machine 凭据，Limit 只填 C 的别名。点 Launch，在 Jobs 确认只有 C 返回 `pong`，没有 `unreachable` 或 `failed`。日志显示 `no hosts matched` 时先修正清单。
+2. **试点新增 C** 时，管理员把 `run_script` 和 `initialize` 模板 Variables 中的 `approved_targets` 改为 `[machine-a, machine-b, machine-c]`，保留其余变量，特别是 `init_action: preview`。固定巡检也要包含 C 时，再把 `connectivity`、`node_report` 的 Limit 改为 `machine-a,machine-b,machine-c`。从 `run_script` 只选 C 跑 `hello`，确认主机名和 `user=ansible`。
+3. **正式项目**在本环境的 `site.yml` 更新 `additional_hosts` 或 `pilot_instance_ids`，保留已有机器，按[管理员参考](advanced.md#初始化项目)重新执行 configure.yml 以持久管理清单和模板范围。仅更新 Inventory 不会自动更新模板里的 `approved_targets`。
+
+首页的 `./start prepare` 和 `./start test` 专为 A、B 设计。加 C 后不要重跑它们来扩容，前者保护已改动的试点清单，后者检测到 Git 试点清单超出 A、B 时会在修改 AWX 前停止。要长期维护试点环境，先按[管理员参考](advanced.md#初始化项目)用本地参数文件接管配置。
+
+<details>
+<summary>新环境、密钥轮换、主机重装或下线时怎么办？</summary>
+
+- **新环境**。在受控管理机上生成独立密钥，例如 `ssh-keygen -t ed25519 -f ~/.ssh/awx_payments_stg -C payments-stg`，设置口令。将私钥路径写入本环境本地 `site.yml` 的 `ssh_private_key_file`，由 configure.yml 导入 AWX，或按[管理员参考](advanced.md)建立 Machine 凭据。登记项目、账号、环境、公钥指纹、负责人、轮换日期和凭据名称，不记录私钥及口令。
+- **轮换**。生成不同文件名的新密钥，先把新公钥加入所有目标机，保留旧授权。建新 Machine 凭据，复制模板单机验证，再分批切换所有关联模板。确认正常后按指纹撤销旧公钥、停用旧凭据、更新本地参数和密钥库。口令丢失时从批准的密钥库恢复或重新发钥。若私钥泄露，立即按公司事件流程阻断旧授权。
+- **重装或换 IP**。先通过云控制台核对实例 ID、IP 和主机指纹。主机公钥改变时 `trust-host` 会停止，确认重装后由管理员经 MR 替换该别名的旧记录，重新完成登录授权。不要关闭主机校验或盲目接受网络上返回的公钥。
+- **下线**。从 Limit、`approved_targets`、参数文件及清单来源移除，撤销该机登录公钥授权，移除对应的 `ssh/known_hosts` 记录并同步。若还有机器使用同环境的 Machine 凭据，保留该凭据。
+
+</details>
 
 ## 从一套 STG 扩展到多个账号
 
@@ -168,7 +230,7 @@ ansible_port: 22
 | 同步后少机器 / no hosts matched | 先核对 Project revision，再核对 Source 文件与同步时间、pilot 的组成员、Limit 拼写；检查是否选错了 Inventory |
 | UNREACHABLE / timed out | 查 Job 的实例组和执行节点，核对该出口的 DNS、路由、ACL、安全组、SSH 端口和目标机防火墙；办公电脑能通只验证了办公网路径 |
 | Host key verification failed | 从可信通道查目标机 host key，核对别名和 Git revision；重装或 IP 复用要重新确认服务器身份 |
-| Permission denied (publickey) | 对照 Machine Credential 用户、私钥和口令，检查对应用户的 authorized_keys、home/.ssh 属主权限、sshd 日志 |
+| Permission denied (publickey) | 对照 Machine Credential 用户、私钥和口令，核对登录公钥 SHA256 指纹及 sshd 日志。本地授权模式下 .ssh 应归 ansible、权限 700，authorized_keys 应归 ansible、权限 600 |
 | Ping 报 Python 错误 | 在目标机确认 python3 存在及版本与 EE 的 ansible-core 兼容；自定义路径可在该机变量中设置 ansible_python_interpreter |
 | 巡检失败但 ping 成功 | 查看 Job 的 rc 和 stderr、脚本解释器、远端临时目录执行权限及依赖命令 |
 | 脚本没有更新 | 检查 MR 是否已合并、Project 是否 Successful、Job 的 SCM revision、模板所选 playbook |

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -42,6 +43,48 @@ def gitlab_url():
     return url
 
 
+def register_host_key(trust, alias):
+    if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", alias)
+            or alias.lower() in {"all", "localhost", "pilot", "ungrouped", "cloud_discovered"}):
+        sys.exit("请输入 Inventory 中的单台主机别名。")
+    parts = input(f"粘贴 {alias} 的服务器公钥整行（来自可信控制台的 ssh_host_ed25519_key.pub）：").split()
+    if len(parts) < 2 or parts[0] != "ssh-ed25519":
+        sys.exit("请在目标机可信控制台执行 cat /etc/ssh/ssh_host_ed25519_key.pub。")
+    key = " ".join(parts[:2])
+    # OpenSSH uses a host alias so repeated private IPs in different VPCs stay distinct.
+    entry = f"{alias} {key}"
+    for line in trust:
+        fields = line.split()
+        if not fields or fields[0].startswith("#"):
+            continue
+        if fields[0].lower() == alias.lower():
+            if fields[:3] != entry.split():
+                sys.exit(f"{alias} 的主机公钥已变化，请先找管理员核实 ssh/known_hosts。")
+            print(f"{alias} 已登记，保留原记录。")
+            return
+        if fields[2:3] == parts[1:2]:
+            sys.exit(f"该服务器公钥已用于 {fields[0]}，请确认机器身份和别名是否重复。")
+    fingerprint = run("ssh-keygen", "-lf", "-", input=key + "\n", capture=True)
+    print(f"{alias} 的服务器公钥指纹：{fingerprint}")
+    if input("和该机可信控制台的 SHA256 指纹完全一致？输入 yes 继续：").strip() != "yes":
+        sys.exit("未确认，未写入主机公钥。")
+    trust.append(entry)
+
+
+def trust_host():
+    gitlab_url()
+    trust = KNOWN_HOSTS.read_text().splitlines()
+    alias = input("新增服务器在 Inventory 里的主机别名：").strip()
+    register_host_key(trust, alias)
+    KNOWN_HOSTS.write_text("\n".join(trust) + "\n")
+    print("已核对 ssh/known_hosts。请另行授权登录公钥、更新清单并提交到私有 GitLab。")
+
+
+def check_private_key():
+    if KEY.stat().st_uid != os.geteuid() or KEY.stat().st_mode & 0o077:
+        sys.exit("私钥属主或权限不正确。确认文件归本人所有后执行 chmod 600 ~/.ssh/awx_pilot_ansible。")
+
+
 def prepare():
     gitlab_url()
     address_a = ipaddress.IPv4Address(input("A 的内网 IPv4：").strip())
@@ -63,37 +106,25 @@ all:
     if INVENTORY.exists() and INVENTORY.read_text() != inventory:
         sys.exit("已有 inventory/pilot.yml 与本次输入不同。请核对清单，避免覆盖已有机器。")
 
-    def host_key(alias):
-        parts = input(f"粘贴 {alias} 的 SSH 服务器公钥整行（ssh-ed25519 开头）：").split()
-        if len(parts) < 2 or parts[0] != "ssh-ed25519":
-            sys.exit("请在该机可信控制台执行 cat /etc/ssh/ssh_host_ed25519_key.pub。")
-        key = " ".join(parts[:2])
-        run("ssh-keygen", "-lf", "-", input=key + "\n")
-        return f"{alias} {key}"
-
-    host_a = host_key("machine-a")
-    host_b = host_key("machine-b")
-    if host_a.split()[2] == host_b.split()[2]:
-        sys.exit("A 和 B 的主机密钥相同，请检查服务器身份。")
     trust = KNOWN_HOSTS.read_text().splitlines()
-    for entry in (host_a, host_b):
-        alias = entry.split()[0]
-        old = [line for line in trust if line.split()[:1] == [alias]]
-        if old and old != [entry]:
-            sys.exit(f"{alias} 的主机公钥已变化，请先找管理员核实 ssh/known_hosts。")
-        if not old:
-            trust.append(entry)
+    for alias in ("machine-a", "machine-b"):
+        register_host_key(trust, alias)
 
     KEY.parent.mkdir(mode=0o700, exist_ok=True)
     pub = KEY.with_suffix(".pub")
     if not KEY.exists() and not pub.exists():
-        run("ssh-keygen", "-t", "ed25519", "-f", KEY, "-C", "awx-pilot")
+        print("即将在 A 生成试点登录密钥。请为私钥设置口令，按提示输入两次，妥善保存。", flush=True)
+        run("ssh-keygen", "-t", "ed25519", "-f", KEY, "-C", "awx-pilot-ansible")
+    else:
+        print("发现原有试点密钥，保留原文件。")
     if not KEY.is_file() or not pub.is_file():
         sys.exit("请检查 ~/.ssh/awx_pilot_ansible 和对应的 .pub 公钥是否齐全。")
 
     key = pub.read_text().strip().split()
-    if len(key) < 2 or key[0] != "ssh-ed25519" or key[1] in (host_a.split()[2], host_b.split()[2]):
+    if len(key) < 2 or key[0] != "ssh-ed25519" or any(key[1] in line.split()[2:3] for line in trust):
         sys.exit("请检查试点用户密钥。登录密钥和服务器密钥必须分开。")
+    check_private_key()
+    print("AWX 登录公钥指纹（在 A、B 上登记后核对）：", flush=True)
     run("ssh-keygen", "-lf", pub)
     KNOWN_HOSTS.write_text("\n".join(trust) + "\n")
     INVENTORY.write_text(inventory)
@@ -106,6 +137,7 @@ def test_pair():
     url = gitlab_url()
     if not INVENTORY.exists() or not KEY.is_file():
         sys.exit("请先在 A 执行 ./start prepare。")
+    check_private_key()
     run("git", "fetch", "origin", "main")
     for path in (INVENTORY, KNOWN_HOSTS):
         if run("git", "show", f"FETCH_HEAD:{path}", capture=True) != path.read_text().strip():
@@ -113,6 +145,12 @@ def test_pair():
     if not Path(".venv/bin/python").exists():
         run(sys.executable, "-m", "venv", ".venv")
     run(".venv/bin/python", "-m", "pip", "install", "-q", "ansible-core==2.17.14")
+    # This shortcut writes fixed two-host template limits and approved_targets.
+    inventory = json.loads(run(".venv/bin/ansible-inventory", "-i", str(INVENTORY), "--list", capture=True))
+    pair = {"machine-a", "machine-b"}
+    if (set(inventory.get("pilot", {}).get("hosts", [])) != pair
+            or set(inventory.get("_meta", {}).get("hostvars", {})) != pair):
+        sys.exit("试点清单已变化。为避免把模板范围重设为 A、B，请按 docs/team.md「加一台机器」用 site.yml 管理。")
     run(".venv/bin/ansible-galaxy", "collection", "install", "-r", "deploy/bootstrap/requirements.yml")
     site = {
         "git_url": url, "git_username": input("GitLab Deploy Token 的用户名：").strip(),
@@ -137,10 +175,10 @@ def test_pair():
 
 if __name__ == "__main__":
     os.chdir(ROOT)
-    actions = {"install": install, "prepare": prepare, "test": test_pair}
+    actions = {"install": install, "prepare": prepare, "test": test_pair, "trust-host": trust_host}
     parser = argparse.ArgumentParser(
         description="首次使用请跟随 README，在 A 上分三步运行。",
-        epilog="install 安装 AWX ｜ prepare 生成公钥和双机清单 ｜ test 通过 AWX 巡检两台机器",
+        epilog="install 安装 AWX ｜ prepare 生成公钥和双机清单 ｜ test 通过 AWX 巡检两台机器 ｜ trust-host 为后续新机登记服务器公钥",
     )
     parser.add_argument("step", choices=actions)
     if len(sys.argv) == 1:

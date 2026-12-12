@@ -13,12 +13,18 @@ for tool in ssh-keygen getent useradd runuser; do
     command -v "$tool" >/dev/null || fail "缺少 $tool"
 done
 printf 'ssh-ed25519 %s\n' "$1" | ssh-keygen -lf - >/dev/null || fail '公钥校验失败。'
+if [ -r /etc/ssh/ssh_host_ed25519_key.pub ]; then
+    [ "$(awk '{print $2}' /etc/ssh/ssh_host_ed25519_key.pub)" != "$1" ] || fail '不能将本机的主机公钥用作登录公钥。'
+fi
 key="restrict ssh-ed25519 $1 awx-automation"
 # Never take over an existing directory or change an existing user's keys.
 if getent passwd ansible >/dev/null; then
     [ "$(id -u ansible)" -ne 0 ] || fail '拒绝 UID 0。'
     [ "$(getent passwd ansible | cut -d: -f6)" = /home/ansible ] || fail '已有账号需人工核对。'
-    runuser -u ansible -- grep -Fqx -- "$key" /home/ansible/.ssh/authorized_keys ||
+    runuser -u ansible -- awk -v body="$1" '
+        $1=="restrict" && $2=="ssh-ed25519" && $3==body {found=1}
+        END {exit !found}
+    ' /home/ansible/.ssh/authorized_keys ||
         fail '已有 ansible 账号，公钥未匹配。请由账号管理员核对，未修改。'
     echo AWX_ACCOUNT_PRESENT
     exit 0

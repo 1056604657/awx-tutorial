@@ -77,6 +77,18 @@ ssh -N -L 8043:127.0.0.1:8043 你的用户名@机器A的IP
 
 **保持第一步的两个转发窗口开着。** 你用个人账号登录 AWX 网页，AWX 用普通账号 `ansible` 登录 A 和 B。两份试点作业都不使用 sudo。无需 A 以管理员身份登录 B。
 
+### SSH 怎么连到两台测试机
+
+请同事放通 **K8s 里 AWX 作业实际执行位置的出口 → A、B 内网 IP 的 TCP 22**。如果用独立执行节点，就放通该节点的出口。AWX 会分别直连两台，A 不负责转发到 B。无需登录 Pod、在 Pod 里生成密钥或在 B 上装 Ansible。
+
+| 你会看到的文件 | 用途 | 放在哪里 |
+|---|---|---|
+| `awx_pilot_ansible` | **登录私钥**，AWX 用它签名证明身份 | A 管理账号的 `~/.ssh/`，2.6 自动导入 AWX Machine 凭据。禁止提交 Git |
+| `awx_pilot_ansible.pub` | **登录公钥**，目标机用它验证签名 | 同一把公钥登记在 A、B 各自的 `ansible` 账号，一般在 `~ansible/.ssh/authorized_keys` |
+| `ssh_host_ed25519_key.pub` | **服务器公钥**，让 AWX 确认连的是哪台机器 | 每台服务器各有一把。2.4 按别名登记到私有仓库 `ssh/known_hosts` |
+
+SSH 会先核对服务器身份，再用登录密钥验证账号。网络上传递的是签名，私钥不会发给目标机。下文的 `SHA256:…` 是公钥的指纹，用于比较，粘贴公钥时要用完整的一行。
+
 ### 2.1 在 A 和 B 上分别检查普通账号
 
 通过云控制台分别打开 A、B 的 Linux 终端。每台执行一次下面的命令。
@@ -87,10 +99,11 @@ hostname -I
 id ansible
 python3 --version
 if systemctl is-active --quiet ssh || systemctl is-active --quiet sshd; then echo "SSH 正在运行"; else echo "请检查 SSH 服务"; fi
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 cat /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-- 记下每台的内网 IPv4 和最后一行 `ssh-ed25519` 开头的**服务器公钥**，用于让 AWX 认出这台机器。多个 IP 时以云控制台内网地址为准。只复制 `.pub` 文件的内容。
+- 分别标记 A 和 B，记下内网 IPv4、倒数第二行的 `SHA256:…` 指纹和最后一行 `ssh-ed25519` 开头的**服务器公钥**，用于让 AWX 认出这台机器。多个 IP 时以云控制台内网地址为准。只复制 `.pub` 文件的内容。
 - 确认能看到 Python 3 和「SSH 正在运行」。`id ansible` 应返回非零 UID。如果显示 `no such user`，先继续到 2.4 准备登录公钥。若已有账号是个人账号或有管理权限，先请账号管理员核查。不要把个人的登录密钥交给 AWX。
 
 ### 2.2 在 A 上另开一个终端
@@ -114,7 +127,7 @@ cd ~/awx-tutorial && pwd
 
 令牌只在创建时显示一次，请存到密码管理器。不要把令牌写进仓库地址或代码。
 
-### 2.4 在 A 上准备两台机器
+### 2.4 生成 SSH 密钥并给两台机器授权
 
 回到 A 的 2.2 终端。执行下面这段，提示时粘贴项目 HTTPS 地址并回车。
 
@@ -131,14 +144,37 @@ cd ~/awx-tutorial && (
 ./start prepare
 ```
 
-按提示输入 A、B 的内网 IPv4，再依次粘贴 2.1 取得的 A、B 服务器公钥。看到 `Enter passphrase` 时为新密钥设置口令并保存。私钥留在 A 管理账号的 `~/.ssh/awx_pilot_ansible`，脚本只在本地生成文件。
+按屏幕提示先填 A、B 的内网 IPv4。轮到 `machine-a` 时粘贴 A 在 2.1 输出的服务器公钥整行，比较两处的完整 `SHA256:…`，一致才输入 `yes`。再对 `machine-b` 做一次。同一主机已登记且公钥相同时会跳过确认。
 
-**让两台机器接受 AWX 登录。** 把最后输出的 `restrict ssh-ed25519 … awx-pilot-ansible` 整行**登录公钥**交给账号管理员，在 A、B 上为普通账号 `ansible` 登记。没有该账号时先通过公司账号平台创建。无需给它 sudo 权限。2.1 的服务器公钥仅用于核对服务器身份。
+**在 A 生成一对登录密钥。** 上面的 `./start prepare` 第一次会自动执行下面的命令。你只需在 `Enter passphrase` 时为私钥设置口令，再输一次，输入时不显示字符。把口令存进公司密码库。它是解锁私钥用的，和 Linux、AWX、GitLab 密码各自独立。
 
 <details>
-<summary>没有账号平台，允许在新机上手动开户时怎么做？</summary>
+<summary>想看生成命令或找回公钥？展开这里。正常安装不用重复生成。</summary>
 
-仅用于确实缺少 `ansible` 的 Linux 主机。经审批后，由管理员在目标机控制台执行。A 上的脚本在 `~/awx-tutorial/roles/initialize/files/create_account.sh`。B 上请通过公司批准的文件传输渠道把同一份[开户脚本](roles/initialize/files/create_account.sh)放到管理员家目录。先审核脚本，再进入脚本所在目录。提示时粘贴 2.4 输出的整行登录公钥。
+脚本使用的 OpenSSH 命令如下。已有文件时保留原密钥，遇到覆盖提示输入 `n`。
+
+```bash
+mkdir -p -m 700 ~/.ssh
+ssh-keygen -t ed25519 -f ~/.ssh/awx_pilot_ansible -C awx-pilot-ansible
+```
+
+`-t` 选择算法，`-f` 指定私钥路径，公钥自动加 `.pub`，`-C` 是备注。**只想再次查看要分发的公钥**，在 A 上执行下面两行。不会显示私钥。
+
+```bash
+ssh-keygen -lf ~/.ssh/awx_pilot_ansible.pub
+awk '{print "restrict", $1, $2, "awx-pilot-ansible"}' ~/.ssh/awx_pilot_ansible.pub
+```
+
+</details>
+
+**给 A 和 B 分别授权。** 脚本只在 A 生成文件。复制最后显示的 `restrict ssh-ed25519 … awx-pilot-ansible` 一整行，保存它上面显示的登录公钥指纹。两台测试机都用这一行。请账号管理员通过公司账号平台把它登记到两台机器的普通账号 `ansible`，没有账号时先创建。只发这一行公钥，绝不分发私钥和口令。
+
+<details>
+<summary>没有账号平台，允许在机器上手动登记时，点这里看命令</summary>
+
+由获授权的管理员在 A 和 B 的控制台分别操作。先执行 `id ansible`，按结果只选一个分支。两份脚本都在仓库里。通过公司批准的文件传输方式把需要的脚本送到目标机，核对版本并审阅后执行。不要给 `ansible` 开 sudo。
+
+**情况一，提示 no such user。** 用[开户脚本](roles/initialize/files/create_account.sh)。在 A 执行 `cd ~/awx-tutorial/roles/initialize/files`，B 上进入存放该文件的目录。下面的命令只会在当前机器开户并登记第一把公钥。
 
 ```bash
 (
@@ -150,11 +186,24 @@ cd ~/awx-tutorial && (
 )
 ```
 
-这一步会在本机创建普通用户、家目录并写入首把受限公钥。看到 `AWX_ACCOUNT_CREATED` 或 `AWX_ACCOUNT_PRESENT` 即完成。已有账号的密钥不匹配时会停止，不会接管该账号。已预置独立引导账号并希望从 AWX 操作时，按[批量初始化](docs/team.md#选择新机进行初始化)执行。
+看到 `AWX_ACCOUNT_CREATED` 或 `AWX_ACCOUNT_PRESENT` 即可。遇到同名账号或家目录冲突先核对，不要删除原账号。
+
+**情况二，已有专用普通账号 ansible。** 用[登记脚本](tools/prepare-target.sh)。在 A 执行 `cd ~/awx-tutorial/tools`，在 B 进入放置该脚本的目录。管理员在两台机器上分别执行下面两行，B 上把最后的 `machine-a` 换成 `machine-b`。提示时粘贴同一行登录公钥。
+
+```bash
+sudo install -D -o root -g root -m 0644 ./prepare-target.sh /opt/awx/prepare-target.sh
+sudo -H -u ansible bash /opt/awx/prepare-target.sh machine-a
+```
+
+**两种情况都要核对。** 在每台目标机的管理终端执行下面命令。输出中应有一行的 `SHA256:…` 与 A 生成的 **AWX 登录公钥指纹**完全相同。这里核对的是登录公钥，和 2.1 的服务器指纹不同。
+
+```bash
+sudo -H -u ansible sh -c 'ssh-keygen -lf "$HOME/.ssh/authorized_keys"'
+```
 
 </details>
 
-两台都登记完成后，再回到 A 的个人管理账号窗口继续。
+两台都完成授权后，回到 A 的个人管理账号终端，执行 `cd ~/awx-tutorial` 继续。公司统一管理公钥时，由管理员核对平台登记记录，最终以 2.6 的实际作业为准。
 
 ### 2.5 在 A 上把代码推到 GitLab
 
@@ -191,7 +240,9 @@ git commit -m "Add machines A and B for the AWX trial" && git push -u origin mai
 | GitLab 只读 Deploy Token | 2.3 的只读令牌值 |
 | 生成 awx_pilot_ansible 密钥时设置的口令 | 2.4 自己设置的口令 |
 
-脚本会在 A 上安装 Ansible，配置 AWX 项目、清单和模板，再通过 AWX 检查连通性、逐台执行[只读巡检脚本](roles/node_report/files/node_report.sh)。
+**AWX 在哪里拿到私钥？** `./start test` 在 A 上安装 Ansible，调用 [configure.yml](deploy/bootstrap/configure.yml)，通过第一步的本地端口转发把私钥和口令导入 AWX。打开 Credentials → `ssh-ansible-baidu-pilot-stg`，类型为 Machine，Username 为 `ansible`。模板已绑定该凭据，作业执行时 AWX 临时提供密钥，日常同事不用拿私钥。GitLab 只读令牌只用于拉取仓库。
+
+**验证 AWX 真的能登录。** 脚本会从 AWX 发起两次作业。在 Jobs 打开 `connectivity`，查看 A 和 B 的 `Run Ansible ping` 事件，返回 `pong` 表示 SSH 登录和远端 Python 都通过。然后看 `node_report` 逐台执行的[只读巡检脚本](roles/node_report/files/node_report.sh)。
 
 **过关标志**　在网页左侧 Jobs 点开最新的巡检作业。输出中 `machine-a` 和 `machine-b` 各有一份结果，主机名与实机相符，登录用户为 `ansible`，两台都是 `failed=0`、`unreachable=0`。再到 Templates 搜索 `node_report`，点对应模板的火箭按钮，就能手工复跑。
 
@@ -206,7 +257,7 @@ git commit -m "Add machines A and B for the AWX trial" && git push -u origin mai
 
 **测试到这里就可以停。** 预览不会开户、运行初始化脚本、打补丁或重启。Limit 不接受空值、组名和通配符。若日志显示 `no hosts matched`，请检查别名，不能把空跑当作成功。
 
-日后要[加入自己的脚本](docs/team.md#添加自定义脚本)或[执行正式初始化](docs/team.md#选择新机进行初始化)，再看团队手册。
+以后接入第三台机器，直接看[加一台机器](docs/team.md#加一台机器)。日后要[加入自己的脚本](docs/team.md#添加自定义脚本)或[执行正式初始化](docs/team.md#选择新机进行初始化)，再看团队手册。
 
 <details>
 <summary>如果卡住，按当前步骤排查</summary>
@@ -224,6 +275,6 @@ git commit -m "Add machines A and B for the AWX trial" && git push -u origin mai
 2. 在 AWX 的 Users → Add 给同事建个人账号，再到 Teams → `ops-baidu-pilot-stg` → Users → Add 将同事加入试点团队，让同事用自己的账号在 Templates 点一次巡检，并在 Jobs 查看两台机器的结果。
 3. 正式项目从一个 STG 环境开始，使用独立的 SSH 密钥、主机清单和执行团队。日常只需要看[团队手册](docs/team.md)，里面有加机器、加脚本、定时执行和排错步骤。
 
-**新云主机上线**　先用公司镜像准备账号和补丁，再由 AWX 做[安全基线与补丁验收](docs/team.md#新机上线与补丁验收)。云上发现的机器不会自动获得变更权限。
+**以后加机器**　按[加一台机器](docs/team.md#加一台机器)登记登录公钥、核对服务器指纹、更新清单并单机验收。云 API 只同步机器信息，不会自动配置 SSH 或授予作业权限。新云主机可以先用公司镜像准备账号和补丁，再由 AWX 做[安全基线与补丁验收](docs/team.md#新机上线与补丁验收)。
 
 接入百度云或火山云自动发现、批量开通项目，或单独用命令行运行 Ansible 时，再查[管理员参考](docs/advanced.md)。
