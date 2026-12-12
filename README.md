@@ -2,6 +2,53 @@
 
 **首次目标**：同事用个人账号登录 AWX，在一个项目的 STG 环境选中一台 Linux 主机，运行连通性检查和只读巡检，然后加入第二台做串行批处理。示例中的 demo、地址和实例 ID 都需要替换。PRD、PLF 清单初始为空。
 
+## 从命令行运行同一个 playbook
+
+仓库根目录就是 Ansible 项目。命令行从这里读取 `ansible.cfg`，用 `-i` 选择 `inventory/` 下的清单，执行 `playbooks/` 下的入口，并从 `roles/` 加载角色。AWX 的 Job Template 选择同一个 playbook，在界面上绑定 Inventory 和 Machine Credential。只做命令行测试时，有 Ansible 和 SSH 客户端的 Linux 管理机就够了，无需部署 AWX、Kubernetes 或 PostgreSQL。
+
+```bash
+git clone https://github.com/1056604657/awx-tutorial.git
+cd awx-tutorial
+ansible --version
+```
+
+1. 确认上一步的 `config file` 指向刚克隆的 `ansible.cfg`。编辑 [STG 手工清单](inventory/baidu/demo/stg/manual.yml)，保留 `pilot` 组和示例别名 `bce-demo-stg-01`，把 `ansible_host`、`ansible_port` 换成目标机的真实地址和端口。
+2. 确认管理机能连目标端口、目标机有兼容的 Python 3，并已把登录公钥加入目标用户的 `~/.ssh/authorized_keys`。将经控制台核实的**服务器主机公钥**按 `bce-demo-stg-01 ssh-ed25519 公钥内容` 加入仓库的 [ssh/known_hosts](ssh/known_hosts)。首次配密钥可跟随[安装手册第 4 节](docs/01-install.md)。
+3. 在仓库根目录执行以下命令。把用户名和私钥路径换成实际值；带口令的私钥可先用 `ssh-add "$login_key"` 加载到已启动的 ssh-agent。
+
+```bash
+inv=inventory/baidu/demo/stg/manual.yml
+target=bce-demo-stg-01
+login_user=awxops
+login_key="$HOME/.ssh/awx_demo_stg"
+
+ansible-playbook -i "$inv" playbooks/connectivity.yml --limit "$target" --list-hosts
+ansible-playbook -i "$inv" playbooks/connectivity.yml --limit "$target" -u "$login_user" --private-key "$login_key" -v
+ansible-playbook -i "$inv" playbooks/node_report.yml --limit "$target" -u "$login_user" --private-key "$login_key"
+```
+
+第一条应只列出目标别名，第二条应返回 `pong`，第三条会输出远端主机名、用户名和磁盘信息。之后在 AWX 里选择这两个 playbook 即可复用；还要确认 AWX 执行节点也能通过 SSH 连到目标机。
+
+## 百度云 PostgreSQL 的地址、账号、密码填在哪里？
+
+打开 [postgres-secret.yaml.example](deploy/awx/instance/postgres-secret.yaml.example)。在有 kubectl 的管理机、仓库根目录，首次运行以下命令生成本地配置文件。已生成过则直接编辑，已有值会保留。
+
+```bash
+pg_file=deploy/awx/instance/postgres-secret.yaml
+(umask 077; test -e "$pg_file" || cp "${pg_file}.example" "$pg_file")
+vi "$pg_file"
+```
+
+| 本地文件中的字段 | 应填的值 |
+|---|---|
+| `stringData.host` / `port` | 百度云 PostgreSQL 的内网可写端点域名、端口；host 只填域名，端口单独填，如 `"5432"` |
+| `stringData.database` | DBA 为 AWX 准备的数据库名 |
+| `stringData.username` / `password` | 有权在该库执行迁移的数据库用户名、密码 |
+
+GitHub 只保存样例；填有真实密码的 `postgres-secret.yaml` 已列入 .gitignore。安装 Operator、创建 awx 命名空间后，按[安装手册第 3 节](docs/01-install.md)先应用这个 Secret，再应用 [awx.yaml](deploy/awx/instance/awx.yaml)。两者通过 Secret 名称 `awx-baidu-postgres` 关联。
+
+## AWX 操作手册
+
 | 你要做的事 | 从这里开始 | 完成标志 |
 |---|---|---|
 | 安装 AWX、接 GitLab、跑第一台 | [从零安装与首次验收](docs/01-install.md) | Jobs 有两条成功记录，能看到远端用户名和主机名 |
@@ -23,6 +70,7 @@ GitLab 存作业定义、已核对的服务器公钥和清单。AWX 的 **Projec
 ansible.cfg                            # SSH 校验、并发、角色查找路径
 deploy/awx/operator/kustomization.yaml # 在集群安装固定版本控制器
 deploy/awx/instance/awx.yaml           # AWX 实例、外部 PostgreSQL Secret 引用与副本数
+deploy/awx/instance/postgres-secret.yaml.example  # 百度云数据库连接模板
 accounts/baidu/demo/stg.json           # 项目、环境、地域、纳管实例 ID
 inventory/
   baidu/demo/{stg,prd,plf}/manual.yml  # 每个项目的三个账号分开维护

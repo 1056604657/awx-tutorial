@@ -54,8 +54,9 @@ kubectl -n awx rollout status deployment/awx-operator-controller-manager --timeo
 2. 在可信管理机、仓库根目录执行下列 Bash 命令。编辑器中填入实际地址、端口、库名、用户名和密码，只将连接信息应用到 awx 命名空间。复制出的文件含明文，已加入 .gitignore；也可通过你们现有的 Secret 管理流程预置同名 Secret。
 
 ```bash
-(umask 077; cp deploy/awx/instance/postgres-secret.yaml.example deploy/awx/instance/postgres-secret.yaml)
-vi deploy/awx/instance/postgres-secret.yaml
+pg_file=deploy/awx/instance/postgres-secret.yaml
+(umask 077; test -e "$pg_file" || cp "${pg_file}.example" "$pg_file")
+vi "$pg_file"
 ```
 
 示例选用 sslmode=require，要求 TLS 加密。它本身不保证校验服务器主机名。如要求校验服务器身份，先将百度云签发链提供给所有连接数据库的 AWX 容器及迁移任务的 libpq，让其能读取受信 CA（例如 PGSSLROOTCERT 指向挂载文件），host 使用证书匹配的域名，验证后将 sslmode 设为 verify-full。
