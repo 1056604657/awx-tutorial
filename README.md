@@ -9,6 +9,10 @@
 | 现有 K8s | 运行 AWX 网页和自带 Ansible 的执行环境 |
 | 百度云 PostgreSQL | 保存 AWX 的账号、配置、凭据和作业记录 |
 
+员工账号 `hmkc` 继续供人工运维。AWX 的日常 SSH 凭据只用独立的 `ansible` 账号和专用密钥，不上传员工私钥或 sudo 密码。已部署旧版请先看[切换账号](docs/team.md#已用过旧版试点)。
+
+**已经装好了？** 直接看 [2.7 在网页选机器](#27-在网页选机器)。试点只需要试一次 `hello` 和一次初始化预览。
+
 ## 第一步　在 A 上操作，把 AWX 装到 K8s
 
 以下按 A 使用 Ubuntu 24.04、两台 Linux 的 SSH 端口都是 22 编写。**不用预装 Ansible，不用准备云 API 密钥、Docker 或 GitLab Runner。** 开始前请确认三件事。
@@ -42,7 +46,7 @@
 
 </details>
 
-**在 A 的终端 1** 用你个人的非 root 管理账号登录，安装软件需要获批的 sudo 权限。这个账号保管 kubeconfig，必须与目标机的 `hmkc` 分开。若无安装权限，让平台团队预装软件。软件已备好时从 `cd ~` 开始执行。脚本会显示当前集群，核对无误后输入 `awx`，再按提示填写数据库信息。密码输入时屏幕不回显，连接信息写入集群中的 Secret。脚本只连接外部 PostgreSQL。
+**在 A 的终端 1** 用你个人的非 root 管理账号登录，安装软件需要获批的 sudo 权限。这个账号保管 kubeconfig，必须与目标机的 `ansible` 分开。若无安装权限，让平台团队预装软件。软件已备好时从 `cd ~` 开始执行。脚本会显示当前集群，核对无误后输入 `awx`，再按提示填写数据库信息。密码输入时屏幕不回显，连接信息写入集群中的 Secret。脚本只连接外部 PostgreSQL。
 
 ```bash
 sudo apt-get update
@@ -71,7 +75,7 @@ ssh -N -L 8043:127.0.0.1:8043 你的用户名@机器A的IP
 
 ## 第二步　让 AWX 在 A、B 上跑同一个脚本
 
-**保持第一步的两个转发窗口开着。** 你用个人账号登录 AWX 网页，AWX 用普通账号 `hmkc` 登录 A 和 B。两份试点作业都不使用 sudo。无需 A 以管理员身份登录 B。已部署旧版的团队先看[账号切换步骤](docs/team.md#已用过旧版试点)。
+**保持第一步的两个转发窗口开着。** 你用个人账号登录 AWX 网页，AWX 用普通账号 `ansible` 登录 A 和 B。两份试点作业都不使用 sudo。无需 A 以管理员身份登录 B。
 
 ### 2.1 在 A 和 B 上分别检查普通账号
 
@@ -80,14 +84,14 @@ ssh -N -L 8043:127.0.0.1:8043 你的用户名@机器A的IP
 ```bash
 hostname
 hostname -I
-id hmkc
+id ansible
 python3 --version
 if systemctl is-active --quiet ssh || systemctl is-active --quiet sshd; then echo "SSH 正在运行"; else echo "请检查 SSH 服务"; fi
 cat /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
 - 记下每台的内网 IPv4 和最后一行 `ssh-ed25519` 开头的**服务器公钥**，用于让 AWX 认出这台机器。多个 IP 时以云控制台内网地址为准。只复制 `.pub` 文件的内容。
-- 确认能看到 Python 3 和「SSH 正在运行」。`id hmkc` 应返回非零 UID。若账号不存在、是个人账号，或有管理员权限，先让账号管理员准备获准的低权限自动化账号。不要把个人的登录密钥交给 AWX。
+- 确认能看到 Python 3 和「SSH 正在运行」。`id ansible` 应返回非零 UID。如果显示 `no such user`，先继续到 2.4 准备登录公钥。若已有账号是个人账号或有管理权限，先请账号管理员核查。不要把个人的登录密钥交给 AWX。
 
 ### 2.2 在 A 上另开一个终端
 
@@ -127,32 +131,26 @@ cd ~/awx-tutorial && (
 ./start prepare
 ```
 
-按提示输入 A、B 的内网 IPv4，再依次粘贴 2.1 取得的 A、B 服务器公钥。看到 `Enter passphrase` 时为新密钥设置口令并保存。私钥留在 A 管理账号的 `~/.ssh/awx_pilot_hmkc`，脚本只在本地生成文件。
+按提示输入 A、B 的内网 IPv4，再依次粘贴 2.1 取得的 A、B 服务器公钥。看到 `Enter passphrase` 时为新密钥设置口令并保存。私钥留在 A 管理账号的 `~/.ssh/awx_pilot_ansible`，脚本只在本地生成文件。
 
-**接下来要让两台机器接受 AWX 登录。** 将脚本最后输出的 `restrict ssh-ed25519 … awx-pilot-hmkc` 整行**登录公钥**交给账号管理员，通过公司的公钥管理平台分发到 A 和 B 的 `hmkc` 账号。它和 2.1 的服务器公钥用途不同。
+**让两台机器接受 AWX 登录。** 把最后输出的 `restrict ssh-ed25519 … awx-pilot-ansible` 整行**登录公钥**交给账号管理员，在 A、B 上为普通账号 `ansible` 登记。没有该账号时先通过公司账号平台创建。无需给它 sudo 权限。2.1 的服务器公钥仅用于核对服务器身份。
 
 <details>
-<summary>公司允许在机器上手工登记公钥时，怎么操作？</summary>
+<summary>没有账号平台，允许在新机上手动开户时怎么做？</summary>
 
-由授权人员在 A、B 的控制台分别以 `hmkc` 身份执行下面这段，按提示粘贴刚才的登录公钥。若公司统一管理 authorized_keys，请走统一平台，跳过这段。
+仅用于确实缺少 `ansible` 的 Linux 主机。经审批后，由管理员在目标机控制台执行。A 上的脚本在 `~/awx-tutorial/roles/initialize/files/create_account.sh`。B 上请通过公司批准的文件传输渠道把同一份[开户脚本](roles/initialize/files/create_account.sh)放到管理员家目录。先审核脚本，再进入脚本所在目录。提示时粘贴 2.4 输出的整行登录公钥。
 
 ```bash
 (
   set -eu
-  test "$(id -un)" = hmkc && test "$(id -u)" != 0 || exit 1
   read -rp '粘贴 restrict 开头的登录公钥：' key
-  [[ "$key" =~ ^restrict[[:space:]]ssh-ed25519[[:space:]]([A-Za-z0-9+/=]+)[[:space:]]awx-pilot-hmkc$ ]] || exit 1
-  body=${BASH_REMATCH[1]}
-  ssh-keygen -lf /dev/stdin <<< "ssh-ed25519 $body"
-  umask 077
-  mkdir -p ~/.ssh
-  chmod 700 ~/.ssh
-  touch ~/.ssh/authorized_keys
-  chmod 600 ~/.ssh/authorized_keys
-  grep -Fq -- "$body" ~/.ssh/authorized_keys || printf '\n%s\n' "$key" >> ~/.ssh/authorized_keys
-  echo '该公钥已登记'
+  [[ "$key" =~ ^restrict[[:space:]]ssh-ed25519[[:space:]]([A-Za-z0-9+/=]+)[[:space:]]awx-pilot-ansible$ ]] || exit 1
+  sudo sh ./create_account.sh "${BASH_REMATCH[1]}"
+  id ansible
 )
 ```
+
+这一步会在本机创建普通用户、家目录并写入首把受限公钥。看到 `AWX_ACCOUNT_CREATED` 或 `AWX_ACCOUNT_PRESENT` 即完成。已有账号的密钥不匹配时会停止，不会接管该账号。已预置独立引导账号并希望从 AWX 操作时，按[批量初始化](docs/team.md#选择新机进行初始化)执行。
 
 </details>
 
@@ -191,18 +189,31 @@ git commit -m "Add machines A and B for the AWX trial" && git push -u origin mai
 | GitLab Deploy Token 的用户名 | 2.3 创建只读令牌时显示的 Username |
 | AWX admin 密码 | 第一步登录 AWX 网页的密码 |
 | GitLab 只读 Deploy Token | 2.3 的只读令牌值 |
-| 生成 awx_pilot_hmkc 密钥时设置的口令 | 2.4 自己设置的口令 |
+| 生成 awx_pilot_ansible 密钥时设置的口令 | 2.4 自己设置的口令 |
 
 脚本会在 A 上安装 Ansible，配置 AWX 项目、清单和模板，再通过 AWX 检查连通性、逐台执行[只读巡检脚本](roles/node_report/files/node_report.sh)。
 
-**过关标志**　在网页左侧 Jobs 点开最新的巡检作业。输出中 `machine-a` 和 `machine-b` 各有一份结果，主机名与实机相符，登录用户为 `hmkc`，两台都是 `failed=0`、`unreachable=0`。再到 Templates 搜索 `node_report`，点对应模板的火箭按钮，就能手工复跑。
+**过关标志**　在网页左侧 Jobs 点开最新的巡检作业。输出中 `machine-a` 和 `machine-b` 各有一份结果，主机名与实机相符，登录用户为 `ansible`，两台都是 `failed=0`、`unreachable=0`。再到 Templates 搜索 `node_report`，点对应模板的火箭按钮，就能手工复跑。
+
+### 2.7 在网页选机器
+
+在 **Templates** 搜索下表中的名字，点击对应模板的火箭按钮。Limit 填清单里的主机别名。先填 `machine-a`，需要同时选两台再填 `machine-a,machine-b`。
+
+| 你想做什么 | 模板名末尾 | 第一次怎么试 | 在 Jobs 看什么 |
+|---|---|---|---|
+| 跑自定义脚本 | `run_script` | Limit 填 `machine-a`，脚本选 `hello` | 只有 A 输出一行主机名和 `user=ansible` |
+| 预览初始化 | `initialize` | Limit 填 `machine-a` | `action: preview`、账号状态和 `changed=0` |
+
+**测试到这里就可以停。** 预览不会开户、运行初始化脚本、打补丁或重启。Limit 不接受空值、组名和通配符。若日志显示 `no hosts matched`，请检查别名，不能把空跑当作成功。
+
+日后要[加入自己的脚本](docs/team.md#添加自定义脚本)或[执行正式初始化](docs/team.md#选择新机进行初始化)，再看团队手册。
 
 <details>
 <summary>如果卡住，按当前步骤排查</summary>
 
 - **安装**　在 A 执行 `kubectl -n awx get pods` 和 `kubectl -n awx get events --sort-by=.lastTimestamp`。镜像拉取失败查集群出口，迁移失败查数据库白名单和建表权限。安装脚本重跑会复用已存在的数据库 Secret。
 - **登录**　确认 A 的端口转发和电脑的 SSH 隧道都还在运行。端口转发中断时只需重开转发。
-- **准备机器**　出现 `Permission denied (publickey)` 时，核对两台的 `hmkc` 是否收到 2.4 的登录公钥。主机指纹变化时先向管理员确认机器身份。
+- **准备机器**　出现 `Permission denied (publickey)` 时，核对两台的 `ansible` 是否收到 2.4 的登录公钥。主机指纹变化时先向管理员确认机器身份。
 - **同步或执行**　确认两份文件已进入私有 GitLab 的 main，AWX 能从集群访问 GitLab 的 HTTPS 地址和 A、B 的 SSH 端口。GitLab 用内部证书时按[管理员参考](docs/advanced.md)配置 CA。修复后重跑对应步骤。
 
 </details>

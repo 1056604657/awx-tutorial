@@ -2,8 +2,8 @@
 # Optional local enrollment, only for hosts where authorized_keys is locally managed.
 set -euo pipefail
 alias_name=${1:?Usage: prepare-target.sh INVENTORY_ALIAS < login-key.pub}
-[[ $EUID != 0 && $(id -un) == hmkc && $alias_name =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || {
-    echo '请以已批准的非特权 hmkc 身份执行，指定有效的清单别名。' >&2
+[[ $EUID != 0 && $(id -un) == ansible && $alias_name =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || {
+    echo '请以已批准的非特权 ansible 身份执行，指定有效的清单别名。' >&2
     exit 1
 }
 command -v python3 >/dev/null || { echo '请先准备 python3' >&2; exit 1; }

@@ -1,0 +1,11 @@
+---
+# Limit is deliberately narrower than Ansible's normal pattern language.
+- name: Require an exact list of pilot host aliases before connecting
+  ansible.builtin.assert:
+    that:
+      - ansible_limit | default('') is match('^[a-zA-Z0-9][a-zA-Z0-9.-]*(,[a-zA-Z0-9][a-zA-Z0-9.-]*)*$')
+      - ansible_limit.split(',') | intersect(groups.keys() | list) | length == 0
+      - ansible_limit.split(',') | sort == ansible_play_hosts_all | sort
+      - approved_targets is undefined or ansible_play_hosts_all | difference(approved_targets) | length == 0
+    fail_msg: "Limit 必须明确填写 pilot 组中已授权的主机别名，如 machine-a 或 machine-a,machine-b。请勿使用组名、空格或通配符。"
+    quiet: true

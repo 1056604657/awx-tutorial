@@ -1,0 +1,26 @@
+---
+- name: Preview or apply one approved onboarding step
+  hosts: pilot
+  gather_facts: false
+  become: false
+  serial: 1
+  any_errors_fatal: true
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/check_selection.yml
+      tags: [always]
+    - name: Require a separate bootstrap credential and an exact change confirmation
+      ansible.builtin.assert:
+        that:
+          - init_action | default('preview') in ['preview', 'create_account', 'run_script']
+          - init_action | default('preview') == 'preview' or confirm_hosts | default('') == ansible_limit
+          - init_action | default('preview') != 'create_account' or ansible_user == 'awxinit'
+          - init_action | default('preview') != 'run_script' or ansible_user == 'ansible'
+        fail_msg: "默认仅预览。变更需 confirm_hosts 和 Limit 完全一致。开户仅用 awxinit，初始化脚本仅用 ansible。"
+        quiet: true
+      tags: [always]
+    - ansible.builtin.import_tasks: tasks/check_identity.yml
+      vars:
+        allow_initial_login: true
+      tags: [always]
+  roles:
+    - initialize

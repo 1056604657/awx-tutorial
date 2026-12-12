@@ -1,0 +1,5 @@
+---
+# 每个编号对应 files/<编号>.sh。这里只登记允许日常团队运行的只读脚本。
+reviewed_scripts:
+  - hello
+  - disk

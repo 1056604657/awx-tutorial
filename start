@@ -12,7 +12,7 @@ import sys
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
-KEY = Path.home() / ".ssh/awx_pilot_hmkc"
+KEY = Path.home() / ".ssh/awx_pilot_ansible"
 INVENTORY = Path("inventory/pilot.yml")
 KNOWN_HOSTS = Path("ssh/known_hosts")
 
@@ -89,7 +89,7 @@ all:
     if not KEY.exists() and not pub.exists():
         run("ssh-keygen", "-t", "ed25519", "-f", KEY, "-C", "awx-pilot")
     if not KEY.is_file() or not pub.is_file():
-        sys.exit("请检查 ~/.ssh/awx_pilot_hmkc 和对应的 .pub 公钥是否齐全。")
+        sys.exit("请检查 ~/.ssh/awx_pilot_ansible 和对应的 .pub 公钥是否齐全。")
 
     key = pub.read_text().strip().split()
     if len(key) < 2 or key[0] != "ssh-ed25519" or key[1] in (host_a.split()[2], host_b.split()[2]):
@@ -97,8 +97,8 @@ all:
     run("ssh-keygen", "-lf", pub)
     KNOWN_HOSTS.write_text("\n".join(trust) + "\n")
     INVENTORY.write_text(inventory)
-    print("清单已生成，尚未修改目标机。请通过公司批准的渠道向 A、B 的 hmkc 分发下面一整行公钥：")
-    print(f"restrict ssh-ed25519 {key[1]} awx-pilot-hmkc")
+    print("清单已生成，尚未修改目标机。请通过公司批准的渠道向 A、B 的 ansible 分发下面一整行公钥：")
+    print(f"restrict ssh-ed25519 {key[1]} awx-pilot-ansible")
     print("授权完成后，按 README 提交 inventory/pilot.yml 和 ssh/known_hosts 到私有 GitLab。")
 
 
@@ -127,7 +127,7 @@ def test_pair():
     env.update(CONTROLLER_HOST="http://127.0.0.1:8043", CONTROLLER_USERNAME="admin",
                CONTROLLER_PASSWORD=getpass.getpass("AWX admin 密码："),
                GITLAB_READ_TOKEN=getpass.getpass("GitLab 只读 Deploy Token："),
-               SSH_KEY_PASSPHRASE=getpass.getpass("生成 awx_pilot_hmkc 密钥时设置的口令："))
+               SSH_KEY_PASSPHRASE=getpass.getpass("生成 awx_pilot_ansible 密钥时设置的口令："))
     if not site["git_username"] or not env["CONTROLLER_PASSWORD"] or not env["GITLAB_READ_TOKEN"]:
         sys.exit("请填写 GitLab Deploy Token 用户名、令牌值和 AWX 管理员密码。")
     run(".venv/bin/ansible-playbook", "-i", "localhost,", "deploy/bootstrap/configure.yml",
@@ -148,8 +148,8 @@ if __name__ == "__main__":
         sys.exit(0)
     try:
         step = parser.parse_args().step
-        if os.geteuid() == 0 or pwd.getpwuid(os.geteuid()).pw_name == "hmkc":
-            sys.exit("请用 A 上独立的非 root 管理账号运行，不要把管理凭据放在目标账号 hmkc 下。")
+        if os.geteuid() == 0 or pwd.getpwuid(os.geteuid()).pw_name == "ansible":
+            sys.exit("请用 A 上独立的非 root 管理账号运行，不要把管理凭据放在目标账号 ansible 下。")
         actions[step]()
     except (EOFError, KeyboardInterrupt):
         sys.exit("操作已中止。")

@@ -21,7 +21,7 @@
   ansible.builtin.assert:
     that:
       - login_groups.stdout.split() | intersect(['root', 'sudo', 'wheel', 'docker', 'lxd', 'disk']) | length == 0
-    fail_msg: "hmkc 属于高权限组，请交给账号管理员核查。"
+    fail_msg: "ansible 属于高权限组，请交给账号管理员核查。"
 
 - name: Inspect the password database metadata only
   ansible.builtin.stat:

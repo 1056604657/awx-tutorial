@@ -1,0 +1,23 @@
+---
+- name: Run one reviewed script on explicitly selected hosts
+  hosts: pilot
+  gather_facts: false
+  become: false
+  serial: 1
+  any_errors_fatal: true
+  vars_files: [../roles/custom_script/scripts.yml]
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/check_selection.yml
+      tags: [always]
+    - name: Only allow scripts from the reviewed catalogue
+      ansible.builtin.assert:
+        that:
+          - script_id | default('hello') is match('^[a-z][a-z0-9_]{0,62}\Z')
+          - script_id | default('hello') in reviewed_scripts
+        fail_msg: "请选择已评审的脚本编号。"
+        quiet: true
+      tags: [always]
+    - ansible.builtin.import_tasks: tasks/check_identity.yml
+      tags: [always]
+  roles:
+    - custom_script

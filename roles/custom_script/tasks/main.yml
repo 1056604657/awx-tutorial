@@ -1,0 +1,10 @@
+---
+- name: Execute the reviewed script without shell arguments
+  ansible.builtin.script: "{{ script_id | default('hello') }}.sh"
+  register: script_result
+  changed_when: false
+
+- name: Show script output
+  ansible.builtin.debug:
+    var: script_result.stdout_lines
+  when: not ansible_check_mode

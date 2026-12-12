@@ -3,10 +3,10 @@
   ansible.builtin.assert:
     that:
       - ansible_connection | default('ssh') in ['smart', 'ssh']
-      - ansible_user == 'hmkc'
-      - ansible_ssh_user | default('hmkc') == 'hmkc'
+      - ansible_user in (['ansible', 'awxinit'] if allow_initial_login | default(false) | bool else ['ansible'])
+      - ansible_ssh_user | default(ansible_user) == ansible_user
       - not (ansible_become | default(false) | bool)
-    fail_msg: "只允许使用 hmkc 通过 SSH 登录，禁止启用提权。"
+    fail_msg: "只允许使用 ansible 登录日常作业。新机引导可用 awxinit。禁止全局提权。"
     quiet: true
 
 - name: Read the actual user IDs without privilege escalation
@@ -14,12 +14,12 @@
     gather_subset: ['!all', '!min', user]
   register: login_check
 
-- name: Require the real and effective UIDs of the hmkc account
+- name: Require the real and effective UIDs of the approved account
   ansible.builtin.assert:
     that:
-      - login_check.ansible_facts.ansible_user_id == 'hmkc'
+      - login_check.ansible_facts.ansible_user_id == ansible_user
       - login_check.ansible_facts.ansible_user_uid > 0
       - login_check.ansible_facts.ansible_real_user_id == login_check.ansible_facts.ansible_user_uid
       - login_check.ansible_facts.ansible_effective_user_id == login_check.ansible_facts.ansible_user_uid
-    fail_msg: "目标机必须使用非零 UID 的 hmkc，已停止后续任务。"
+    fail_msg: "实际 UID 必须非零且与批准的登录账号一致，已停止后续任务。"
     quiet: true

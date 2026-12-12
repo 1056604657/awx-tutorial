@@ -3,6 +3,7 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  vars_files: [../../roles/custom_script/scripts.yml]
   vars:
     # Preserve the original single-host site.yml format.
     first_host:
@@ -15,14 +16,14 @@
          if source_mode == 'cloud' else manual_targets | map(attribute='name') | list }}
     scope: "{{ provider }}-{{ project_code }}-{{ environment_code }}"
     inventory_name: "inv-{{ scope }}-{{ source_mode }}{{ '-' ~ region if source_mode == 'cloud' else '' }}"
-    ssh_name: "ssh-hmkc-{{ scope }}"
+    ssh_name: "ssh-ansible-{{ scope }}"
     source_name: "{{ 'cloud-api' if source_mode == 'cloud' else 'git-manual' }}"
     cloud_prefix: "{{ 'bce' if provider == 'baidu' else 'volc' }}-{{ project_code }}-{{ environment_code }}-{{ region }}-"
   tasks:
     - name: Validate target and site settings
       ansible.builtin.assert:
         that:
-          - ssh_username == 'hmkc'
+          - ssh_username == 'ansible'
           - source_mode in ['git', 'ui', 'cloud']
           - provider in ['baidu', 'volcengine']
           - environment_code in ['prd', 'plf', 'stg']
@@ -169,7 +170,22 @@
         organization: "{{ organization }}"
         wait: true
         timeout: 600
-    - name: Create templates limited to the pilot hosts
+    - name: Create fixed smoke tests and two operator entry points
+      vars:
+        select_hosts: "{{ item in ['run_script', 'initialize'] }}"
+        script_survey:
+          name: "选择已评审脚本"
+          description: "只允许仓库中的脚本编号"
+          spec:
+            - question_name: "脚本"
+              question_description: "hello 打印主机和账号，disk 查看根分区"
+              variable: script_id
+              type: multiplechoice
+              required: true
+              choices: "{{ reviewed_scripts | join('\n') }}"
+              default: hello
+              min: 0
+              max: 64
       awx.awx.job_template:
         name: "{{ inventory_name }}-{{ item }}"
         organization: "{{ organization }}"
@@ -185,19 +201,23 @@
         ask_instance_groups_on_launch: false
         ask_credential_on_launch: false
         ask_variables_on_launch: false
-        ask_limit_on_launch: false
+        ask_limit_on_launch: "{{ select_hosts | bool }}"
         ask_inventory_on_launch: false
         ask_job_type_on_launch: false
         ask_tags_on_launch: false
         ask_skip_tags_on_launch: false
-        survey_enabled: false
-        limit: "{{ target_names | join(',') | default('pilot', true) }}"
-      loop: [connectivity, node_report]
+        survey_enabled: "{{ item == 'run_script' }}"
+        survey_spec: "{{ script_survey if item == 'run_script' else omit }}"
+        extra_vars: >-
+          {{ {'init_action': 'preview', 'approved_targets': target_names} if item == 'initialize'
+             else {'approved_targets': target_names} if item == 'run_script' else {} }}
+        limit: "{{ '' if select_hosts | bool else (target_names | join(',') | default('pilot', true)) }}"
+      loop: [connectivity, node_report, run_script, initialize]
     - name: Create team for this account and environment
       awx.awx.team:
         name: "ops-{{ scope }}"
         organization: "{{ organization }}"
-    - name: Grant the team execute access to its two templates
+    - name: Grant only the read-only smoke tests, reviewed script and preview
       awx.awx.role:
         lookup_organization: "{{ organization }}"
         teams: ["ops-{{ scope }}"]
@@ -205,6 +225,8 @@
         job_templates:
           - "{{ inventory_name }}-connectivity"
           - "{{ inventory_name }}-node_report"
+          - "{{ inventory_name }}-run_script"
+          - "{{ inventory_name }}-initialize"
     - name: Run and verify read-only jobs when explicitly requested
       ansible.builtin.include_tasks: verify_job.yml
       loop: [connectivity, node_report]

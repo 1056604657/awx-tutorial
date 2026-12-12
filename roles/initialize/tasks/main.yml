@@ -1,0 +1,45 @@
+---
+- name: Check whether the automation account exists
+  ansible.builtin.command: id -u ansible
+  register: account_lookup
+  changed_when: false
+  failed_when: account_lookup.rc not in [0, 1] or account_lookup.stdout == '0'
+  check_mode: false
+
+- name: Show the plan before any changes
+  ansible.builtin.debug:
+    msg:
+      target: "{{ inventory_hostname }}"
+      login: "{{ ansible_user }}"
+      account: "{{ 'present' if account_lookup.rc == 0 else 'absent' }}"
+      action: "{{ init_action | default('preview') }}"
+      preview_only: "{{ ansible_check_mode or init_action | default('preview') == 'preview' }}"
+
+- name: Provision the ordinary account only with explicit approval
+  when: init_action | default('preview') == 'create_account'
+  block:
+    - name: Accept one Ed25519 login public key
+      ansible.builtin.assert:
+        that:
+          - automation_public_key is defined and automation_public_key is string
+          - automation_public_key is match('^ssh-ed25519 [A-Za-z0-9+/]{68}( [^\\r\\n]+)?$')
+        fail_msg: "请填写新环境的登录公钥 automation_public_key，格式为 ssh-ed25519 后接公钥。"
+    - name: Create the account and install only its first public key
+      ansible.builtin.script: "create_account.sh {{ automation_public_key.split()[1] | quote }}"
+      become: true
+      become_method: sudo
+      become_user: root
+      register: account_creation
+      changed_when: "'AWX_ACCOUNT_CREATED' in account_creation.stdout_lines"
+      when: not ansible_check_mode
+
+- name: Run the separately reviewed initialization script as ansible
+  ansible.builtin.script: initialize.sh
+  when: init_action | default('preview') == 'run_script' and not ansible_check_mode
+  changed_when: false
+  register: init_script
+
+- name: Show initialization output
+  ansible.builtin.debug:
+    var: init_script.stdout_lines
+  when: init_script is not skipped

@@ -77,7 +77,7 @@ ssh-keygen -t ed25519 -f ~/.ssh/awx_demo_stg -C awx-demo-stg
 cat ~/.ssh/awx_demo_stg.pub
 ```
 
-目标机由管理员预置普通账号 hmkc，确认 home、登录 shell 和 sshd 公钥登录可用。以 **hmkc 用户** 执行下列命令，把示例整行换成刚生成的真实公钥，保留原有授权。PoC 两个作业均无需 sudo。
+目标机由管理员预置普通账号 ansible，确认 home、登录 shell 和 sshd 公钥登录可用。以 **ansible 用户** 执行下列命令，把示例整行换成刚生成的真实公钥，保留原有授权。PoC 两个作业均无需 sudo。
 
 ```sh
 install -d -m 700 ~/.ssh
@@ -99,7 +99,7 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 
 左侧菜单名称可能随语言变化。以下对象全部放在同一个 Organization（PoC 可用 Default）。
 
-1. **Resources → Credentials → Add**。创建 gitlab-ops-read，类型 Source Control，Username 填 Deploy Token 用户名，Password 填 token 值。再建 ssh-demo-stg，类型 Machine，Username 填 hmkc，SSH Private Key 粘贴管理机 ~/.ssh/awx_demo_stg 的完整私钥（含首尾行），Private Key Passphrase 填口令。权限提升留空。
+1. **Resources → Credentials → Add**。创建 gitlab-ops-read，类型 Source Control，Username 填 Deploy Token 用户名，Password 填 token 值。再建 ssh-demo-stg，类型 Machine，Username 填 ansible，SSH Private Key 粘贴管理机 ~/.ssh/awx_demo_stg 的完整私钥（含首尾行），Private Key Passphrase 填口令。权限提升留空。
 2. **Projects → Add**。名称 ops-ansible，Source Control Type 选 Git，URL 填私有项目 HTTPS clone 地址，Branch 填 main，Credential 选 gitlab-ops-read。保存后点 Sync，进入同步任务看状态 Successful 和 commit。若为内部 CA，由管理员按 Operator 的 bundle_cacert_secret 配置 GitLab CA。
 3. **Inventories → Add → Inventory**。命名 inv-baidu-demo-stg。在 Sources → Add 中命名 git-manual，Source 选 Sourced from a Project，Project 选 ops-ansible，Inventory file 选或输入 inventory/baidu/demo/stg/manual.yml。该库存仅由此来源管理，勾选 Overwrite 和 Overwrite Variables 以同步移除的主机及旧变量。保存后点该 Source 的 Sync。检查 Hosts 只有 bce-demo-stg-01，Groups → pilot 有该成员，主机变量显示真实地址。
 4. **Templates → Add → Job Template**。按下表创建两份，Job Type 选 Run，执行环境用 Operator 配套默认 EE。Inventory、Project、Credentials、Playbook、Limit 全部固定。关闭 Privilege Escalation，首次关闭 Prompt on launch、额外变量输入和并发作业。Forks 用 1 即可。
@@ -111,7 +111,7 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 
 5. 点 **STG-连通检查 → Launch**，在 Jobs 打开本次作业，点 Run Ansible ping 事件查看返回值 pong。ping 模块验证 SSH 和远端 Python。再点 **STG-主机巡检 → Launch**，看 Show report 事件内的 host、kernel、user 和根分区数据。保存 Job ID、Inventory、Limit、Git revision 与实际主机名做验收记录。
 
-**通过条件**：两次 PLAY RECAP 都列出预期的一台主机，failed=0、unreachable=0；巡检 user=hmkc，主机名符合目标。绿色但显示 no hosts matched 或主机数为零，按未通过处理。按团队手册加第二台，复跑两份模板并确认每台都有独立结果。
+**通过条件**：两次 PLAY RECAP 都列出预期的一台主机，failed=0、unreachable=0；巡检 user=ansible，主机名符合目标。绿色但显示 no hosts matched 或主机数为零，按未通过处理。按团队手册加第二台，复跑两份模板并确认每台都有独立结果。
 
 参考：[AWX Operator 安装](https://ansible.readthedocs.io/projects/awx-operator/en/latest/installation/basic-install.html) · [固定版本源码](https://github.com/ansible/awx-operator/tree/2.19.1) · [自定义 CA](https://ansible.readthedocs.io/projects/awx-operator/en/latest/user-guide/advanced-configuration/trusting-a-custom-certificate-authority.html) · [AWX 用户指南](https://ansible.readthedocs.io/projects/awx/en/24.6.1/userguide/index.html)
 
@@ -125,10 +125,10 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```bash
 . .venv/bin/activate
 eval "$(ssh-agent -s)"
-ssh-add ~/.ssh/awx_pilot_hmkc
+ssh-add ~/.ssh/awx_pilot_ansible
 ansible-playbook -i inventory/pilot.yml playbooks/connectivity.yml --list-hosts
-ansible-playbook -i inventory/pilot.yml -u hmkc --private-key ~/.ssh/awx_pilot_hmkc playbooks/connectivity.yml -v
-ansible-playbook -i inventory/pilot.yml -u hmkc --private-key ~/.ssh/awx_pilot_hmkc playbooks/node_report.yml
+ansible-playbook -i inventory/pilot.yml -u ansible --private-key ~/.ssh/awx_pilot_ansible playbooks/connectivity.yml -v
+ansible-playbook -i inventory/pilot.yml -u ansible --private-key ~/.ssh/awx_pilot_ansible playbooks/node_report.yml
 ```
 
 单独使用 Ansible 时，在管理机用 Python 3.12 执行 `python3 -m venv .venv` 和 `.venv/bin/python -m pip install ansible-core==2.17.14`。创建自己的 pilot 组清单，按团队手册登记服务器公钥，再将上述命令的路径换成实际清单和登录密钥。
@@ -151,7 +151,7 @@ ansible-galaxy collection install -r deploy/bootstrap/requirements.yml
 
 Git 和 UI 模式都用 manual_host 指定第一台。两台验收时，按 site.yml.example 中的注释填写 additional_hosts。每次重跑会按这些别名重设模板 Limit。
 
-填写真实 git_url、git_branch、git_username、ssh_private_key_file。ssh_username 保持 hmkc。organization 默认为现有的 Default。project_code、environment_code、provider 和 region 标识这份库存所属的项目、环境、云和地域。
+填写真实 git_url、git_branch、git_username、ssh_private_key_file。ssh_username 保持 ansible。organization 默认为现有的 Default。project_code、environment_code、provider 和 region 标识这份库存所属的项目、环境、云和地域。
 
 | source_mode | 还要填哪些内容 | 如何添加下一台 |
 |---|---|---|
@@ -194,6 +194,8 @@ export CLOUD_ACCESS_KEY CLOUD_SECRET_KEY
 ansible-playbook -i localhost, deploy/bootstrap/configure.yml -e @deploy/bootstrap/site.yml
 unset CONTROLLER_PASSWORD GITLAB_READ_TOKEN SSH_KEY_PASSPHRASE CLOUD_ACCESS_KEY CLOUD_SECRET_KEY
 ```
+
+自动配置会创建四份模板。`connectivity` 和 `node_report` 固定主机，`run_script` 和 `initialize` 在启动时填写 Limit，按 `approved_targets` 核对选定范围。云模式批准列表为空时无法用这两个入口执行任务。初始化固定为 preview。脚本下拉框来自 `roles/custom_script/scripts.yml`。如需另建有变更权限的模板，见[选择新机进行初始化](team.md#选择新机进行初始化)。
 
 之后把同事的个人 AWX 账号加入对应的 ops-云厂商-项目-环境 Team。需要直接点击 UI 创建相同对象时，见本页手工设置与云同步章节。自动初始化会按配置生成带项目环境前缀的名称，示例 git 模式的库存为 inv-baidu-demo-stg-git。
 
@@ -368,7 +370,7 @@ ansible-playbook -i inventory/baidu/demo/stg/bcc-bj.yml playbooks/connectivity.y
 | [bootstrap/verify_job.yml](../deploy/bootstrap/verify_job.yml) | 依次运行连通和巡检作业，读取每台主机的结果 | 通过 run_smoke=true 启用 |
 | [inventory-ee/Dockerfile](../deploy/inventory-ee/Dockerfile) | 在配套的 AWX 执行镜像中安装百度 BCC 和火山 ECS SDK | 云 API 模式下构建一次并推至自己的镜像仓库 |
 
-运行内容也随**同一个 Git 仓库**交付。手工清单在 [inventory/](../inventory/)，实时发现入口是 [tools/cloud_inventory.py](../tools/cloud_inventory.py)，百度分页实现复用 [tools/baidu/snapshot.py](../tools/baidu/snapshot.py)。两个模板执行 [playbooks/](../playbooks/) 和 [roles/](../roles/) 中的内容。SSH 信任配置在 [ssh/known_hosts](../ssh/known_hosts)。本地 CLI 和 AWX 共用这些文件，请克隆整个仓库。
+运行内容也随**同一个 Git 仓库**交付。手工清单在 [inventory/](../inventory/)，实时发现入口是 [tools/cloud_inventory.py](../tools/cloud_inventory.py)，百度分页实现复用 [tools/baidu/snapshot.py](../tools/baidu/snapshot.py)。连通、巡检、自定义脚本和初始化预览模板执行 [playbooks/](../playbooks/) 和 [roles/](../roles/) 中的内容。SSH 信任配置在 [ssh/known_hosts](../ssh/known_hosts)。本地 CLI 和 AWX 共用这些文件，请克隆整个仓库。
 
 上游清单来自 awx-operator 2.19.1 的 config/default，渲染时使用命名空间 awx 和镜像 tag 2.19.1。可审计上游提交 [dd37ebd](https://github.com/ansible/awx-operator/tree/dd37ebd440edf953d822f2c134833a44a8e77532)。安装时集群仍需要能拉取清单和 Operator 引用的镜像，构建机需要能下载 SDK，管理机需有配套 Ansible collection 或内部镜像源。
 
@@ -394,7 +396,7 @@ kubectl -n awx rollout status deployment/awx-operator-controller-manager --timeo
 | AWX 应用级设置 | UI 的 Settings，或 CR 的 spec.extra_settings | 初次沿用配套默认值。需声明式管理的 Django/AWX 设置可用 extra_settings；由此加载的设置在 UI 可能只读 |
 | Git 仓库、Inventory、凭据、作业模板和授权 | AWX UI / API | 存于外部数据库。创建步骤见本页的手工配置章节，数据库恢复要配套保管 AWX SECRET_KEY |
 | Playbook 的 SSH 行为 | ansible.cfg、playbooks/group_vars/all.yml | 启用主机密钥核验，按唯一别名查 ssh/known_hosts |
-| Ansible 版本、collections 和 Python SDK | Execution Environment（EE）容器镜像 | 两份内置作业只用 ansible.builtin，选配套 AWX EE。实时云发现的清单来源另选装有 SDK 的 EE |
+| Ansible 版本、collections 和 Python SDK | Execution Environment（EE）容器镜像 | 内置作业只用 ansible.builtin，选配套 AWX EE。实时云发现的清单来源另选装有 SDK 的 EE |
 
 **谁需要装 Ansible**。AWX 提供 UI、权限、作业调度和日志。实际跑 playbook 的 EE 已含 ansible-core、ansible-runner 和打包的 collections。装好 AWX 并能拉取配套 EE 后，可以直接点 Launch。目标 Linux 主机准备 SSH、相应登录公钥和兼容的 Python 3；首页的 `./start test` 会在 A 上另外安装用于初始化的 ansible-core。Jobs 详情可以看到使用的 EE；临时把模板 Verbosity 调到 2，检查实际作业日志的版本信息，或在相同镜像中运行 ansible --version。
 
@@ -428,7 +430,7 @@ ROLLBACK;
 
 ## 云主机首次启动
 
-新建机器时就要有可信的登录方式。优先让公司镜像与账号平台负责基础加固、补丁、Python 3、OpenSSH、日志审计、时间同步和 hmkc 的授权。禁止复制其他实例的 SSH 主机私钥。云厂商 API 拉取的是资产信息，不能代替首次授权。
+新建机器时就要有可信的登录方式。优先让公司镜像与账号平台负责基础加固、补丁、Python 3、OpenSSH、日志审计、时间同步和 ansible 的授权。禁止复制其他实例的 SSH 主机私钥。云厂商 API 拉取的是资产信息，不能代替首次授权。
 
 <details>
 <summary>仅限允许 cloud-init 和本地账号的新测试机，展开查看示例</summary>
@@ -439,7 +441,7 @@ ROLLBACK;
 #cloud-config
 users:
   - default
-  - name: hmkc
+  - name: ansible
     lock_passwd: true
     shell: /bin/bash
     sudo: false
@@ -460,6 +462,6 @@ packages:
 ```
 
 
-上线前在云控制台运行 `cloud-init status --wait`、`id hmkc`、`python3 --version` 和 `cat /etc/ssh/ssh_host_ed25519_key.pub`。核对已批准的账号权限及唯一的服务器公钥，按实际别名登记，再执行[团队验收](team.md#新机上线与补丁验收)。补丁由公司镜像或专用平台安装。
+上线前在云控制台运行 `cloud-init status --wait`、`id ansible`、`python3 --version` 和 `cat /etc/ssh/ssh_host_ed25519_key.pub`。核对已批准的账号权限及唯一的服务器公钥，按实际别名登记，再执行[团队验收](team.md#新机上线与补丁验收)。补丁由公司镜像或专用平台安装。
 
 </details>

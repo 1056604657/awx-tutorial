@@ -13,7 +13,7 @@ provider: baidu                  # baidu or volcengine
 region: bj                       # for example bj or cn-beijing
 source_mode: git                 # git, ui or cloud
 manual_source_path: inventory/baidu/demo/stg/manual.yml
-ssh_username: hmkc               # approved non-root automation account
+ssh_username: ansible               # approved non-root automation account
 ssh_private_key_file: ~/.ssh/awx_demo_stg
 # Git/UI first alias. In UI mode set each address and port.
 manual_host: bce-demo-stg-01
