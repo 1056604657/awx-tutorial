@@ -46,12 +46,41 @@ existing=$("${k[@]}" get secret "$pg_name" --ignore-not-found -o name)
 if [[ -n $existing ]]; then
   echo "使用集群中已有的 $existing。修改数据库连接请先按数据库变更流程更新该 Secret。"
 else
-  if [[ ! -f $pg_file ]] || grep -q REPLACE_WITH "$pg_file"; then
-    echo "请复制 ${pg_file}.example 到 ${pg_file}，填入百度云数据库信息后重试。" >&2
-    exit 1
+  if [[ ! -e $pg_file && ${1:-} == --prompt ]]; then
+    # Keep the password out of command arguments and the checkout.
+    python3 -c '
+import getpass, json, sys
+
+def ask(label, default=""):
+    print(label, file=sys.stderr, end="", flush=True)
+    return input().strip() or default
+
+data = {
+    "type": "unmanaged",
+    "host": ask("百度云 PostgreSQL 内网读写域名："),
+    "port": ask("端口 [5432]：", "5432"),
+    "database": ask("数据库名 [awx]：", "awx"),
+    "username": ask("数据库用户 [awx]：", "awx"),
+    "password": getpass.getpass("数据库密码："),
+    "sslmode": "require",
+    "target_session_attrs": "read-write",
+}
+if not all(data.values()) or not data["port"].isdigit() or not 0 < int(data["port"]) < 65536:
+    sys.exit("请检查数据库参数")
+if any(c in data["password"] for c in (chr(34), chr(39), chr(92))):
+    sys.exit("请使用不含引号和反斜杠的数据库密码")
+json.dump({"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+           "metadata": {"name": "awx-baidu-postgres", "namespace": "awx"},
+           "stringData": data}, sys.stdout)
+' | "${k[@]}" create -f -
+  else
+    if [[ ! -f $pg_file ]] || grep -q REPLACE_WITH "$pg_file"; then
+      echo "请复制 ${pg_file}.example 到 ${pg_file}，填入百度云数据库信息后重试。" >&2
+      exit 1
+    fi
+    "${k[@]}" create --dry-run=client -f "$pg_file" -o json | validate_pg
+    "${k[@]}" create -f "$pg_file"
   fi
-  "${k[@]}" create --dry-run=client -f "$pg_file" -o json | validate_pg
-  "${k[@]}" create -f "$pg_file"
 fi
 
 "${k[@]}" get secret "$pg_name" -o json | validate_pg

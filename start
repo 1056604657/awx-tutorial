@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""First installation and two-host trial. Run on machine A."""
+import argparse
+import getpass
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parent
+KEY = Path.home() / ".ssh/awx_pilot"
+INVENTORY = Path("inventory/pilot.yml")
+KNOWN_HOSTS = Path("ssh/known_hosts")
+
+
+def run(*args, capture=False, **kwargs):
+    result = subprocess.run(args, check=True, text=True,
+                            stdout=subprocess.PIPE if capture else None, **kwargs)
+    if capture:
+        return result.stdout.strip()
+
+
+def install():
+    run("kubectl", "config", "current-context")
+    if input("确认在以上集群新装 AWX？输入 awx 继续：").strip() != "awx":
+        sys.exit("已取消。")
+    run("bash", "deploy/install.sh", "--prompt")
+
+
+def gitlab_url():
+    url = run("git", "remote", "get-url", "origin", capture=True)
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.hostname in {"github.com", "www.github.com", "gitlab.example.com"}
+            or parsed.query or parsed.fragment or not parsed.path.strip("/")
+            or run("git", "remote", "get-url", "--push", "--all", "origin", capture=True) != url):
+        sys.exit("请先把 origin 改为你们私有 GitLab 的 HTTPS 克隆地址，地址中不要带账号或 Token。")
+    return url
+
+
+def prepare():
+    gitlab_url()
+    address_a = ipaddress.IPv4Address(input("A 的内网 IPv4：").strip())
+    address_b = ipaddress.IPv4Address(input("B 的内网 IPv4：").strip())
+    if address_a == address_b or any(
+        ip.is_loopback or ip.is_unspecified or ip.is_multicast for ip in (address_a, address_b)
+    ):
+        sys.exit("请输入两台机器各自的内网地址。")
+    inventory = f"""---
+all:
+  children:
+    pilot:
+      hosts:
+        machine-a:
+          ansible_host: {address_a}
+        machine-b:
+          ansible_host: {address_b}
+"""
+    if INVENTORY.exists() and INVENTORY.read_text() != inventory:
+        sys.exit("已有 inventory/pilot.yml 与本次输入不同。请核对清单，避免覆盖已有机器。")
+    user = input("B 上已有的可 sudo 的 SSH 用户名：").strip()
+    if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9._-]*", user):
+        sys.exit("请只填用户名。")
+    login = f"{user}@{address_b}"
+    KEY.parent.mkdir(mode=0o700, exist_ok=True)
+    pub = KEY.with_suffix(".pub")
+    if not KEY.exists() and not pub.exists():
+        run("ssh-keygen", "-t", "ed25519", "-f", KEY, "-C", "awx-pilot")
+    if not KEY.is_file() or not pub.is_file():
+        sys.exit("请检查 ~/.ssh/awx_pilot 和对应的 .pub 公钥是否齐全。")
+
+    script = "tools/prepare-target.sh"
+    with pub.open() as key:
+        host_a = run("sudo", "bash", script, "machine-a", stdin=key, capture=True)
+    # Use the authenticated administrator connection for enrollment and host identity.
+    remote = run("ssh", login, "mktemp -d", capture=True)
+    if not re.fullmatch(r"/tmp/tmp\.[a-zA-Z0-9]+", remote):
+        sys.exit("无法在 B 上建立临时目录。请检查 SSH 登录输出。")
+    try:
+        run("scp", script, pub, f"{login}:{remote}/")
+        run("ssh", "-t", login,
+            f"sudo bash {remote}/prepare-target.sh machine-b < {remote}/awx_pilot.pub")
+        public_key = run("ssh", login, "cat /etc/ssh/ssh_host_ed25519_key.pub", capture=True)
+    finally:
+        run("ssh", login, f"rm -f {remote}/prepare-target.sh {remote}/awx_pilot.pub && rmdir {remote}")
+    if not public_key.startswith("ssh-ed25519 ") or not host_a.startswith("machine-a ssh-ed25519 "):
+        sys.exit("请核对 A 和 B 的 SSH 主机公钥。")
+    host_b = "machine-b " + " ".join(public_key.split()[:2])
+    if host_a.split()[2] == host_b.split()[2]:
+        sys.exit("A 和 B 的主机密钥相同，请检查地址和服务器身份。")
+    trust = KNOWN_HOSTS.read_text().splitlines()
+    for entry in (host_a, host_b):
+        alias = entry.split()[0]
+        old = [line for line in trust if line.split()[:1] == [alias]]
+        if old and old != [entry]:
+            sys.exit(f"{alias} 的主机公钥已变化，请先找管理员核实 ssh/known_hosts。")
+        if not old:
+            trust.append(entry)
+    KNOWN_HOSTS.write_text("\n".join(trust) + "\n")
+    INVENTORY.write_text(inventory)
+    print("两台已授权。请核对 inventory/pilot.yml 和 ssh/known_hosts 并提交到私有 GitLab 的 main。")
+
+
+def test_pair():
+    url = gitlab_url()
+    if not INVENTORY.exists() or not KEY.is_file():
+        sys.exit("请先在 A 执行 ./start prepare。")
+    run("git", "fetch", "origin", "main")
+    for path in (INVENTORY, KNOWN_HOSTS):
+        if run("git", "show", f"FETCH_HEAD:{path}", capture=True) != path.read_text().strip():
+            sys.exit(f"请先将 {path} 的改动合入 GitLab main。")
+    if not Path(".venv/bin/python").exists():
+        run(sys.executable, "-m", "venv", ".venv")
+    run(".venv/bin/python", "-m", "pip", "install", "-q", "ansible-core==2.17.14")
+    run(".venv/bin/ansible-galaxy", "collection", "install", "-r", "deploy/bootstrap/requirements.yml")
+    site = {
+        "git_url": url, "git_username": input("GitLab Deploy Token 的用户名：").strip(),
+        "git_project_name": "pilot-ansible", "git_credential_name": "pilot-gitlab-read",
+        "project_code": "pilot", "manual_source_path": str(INVENTORY),
+        "manual_host": "machine-a", "additional_hosts": [{"name": "machine-b"}],
+        "ssh_private_key_file": str(KEY), "run_smoke": True,
+    }
+    env = os.environ.copy()
+    env.pop("CONTROLLER_OAUTH_TOKEN", None)
+    env.pop("TOWER_OAUTH_TOKEN", None)
+    env.update(CONTROLLER_HOST="http://127.0.0.1:8043", CONTROLLER_USERNAME="admin",
+               CONTROLLER_PASSWORD=getpass.getpass("AWX admin 密码："),
+               GITLAB_READ_TOKEN=getpass.getpass("GitLab 只读 Deploy Token："),
+               SSH_KEY_PASSPHRASE=getpass.getpass("生成 awx_pilot 密钥时设置的口令："))
+    if not site["git_username"] or not env["CONTROLLER_PASSWORD"] or not env["GITLAB_READ_TOKEN"]:
+        sys.exit("请填写 GitLab Deploy Token 用户名、令牌值和 AWX 管理员密码。")
+    run(".venv/bin/ansible-playbook", "-i", "localhost,", "deploy/bootstrap/configure.yml",
+        "-e", "@deploy/bootstrap/site.yml.example", "-e", json.dumps(site), env=env)
+    print("验收通过。到 AWX → Jobs 查看两台机器的结果。")
+
+
+if __name__ == "__main__":
+    os.chdir(ROOT)
+    actions = {"install": install, "prepare": prepare, "test": test_pair}
+    parser = argparse.ArgumentParser(
+        description="首次使用请跟随 README，在 A 上分三步运行。",
+        epilog="install 安装 AWX ｜ prepare 授权 A、B 并生成清单 ｜ test 通过 AWX 巡检两台机器",
+    )
+    parser.add_argument("step", choices=actions)
+    if len(sys.argv) == 1:
+        parser.print_help()
+        sys.exit(0)
+    try:
+        actions[parser.parse_args().step]()
+    except (EOFError, KeyboardInterrupt):
+        sys.exit("操作已中止。")
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"步骤未完成，请检查上方提示。{error}")

@@ -1,103 +1,126 @@
-# AWX 批量运维 · GitLab 起步仓库
+# 用 AWX 管理 A、B 两台机器
 
-**首次目标**：同事用个人账号登录 AWX，在一个项目的 STG 环境选中一台 Linux 主机，运行连通性检查和只读巡检，然后加入第二台做串行批处理。示例中的 demo、地址和实例 ID 都需要替换。PRD、PLF 清单初始为空。
+**第一次只看这一页，按顺序完成安装、双机测试、交给同事使用。** 你会得到一个网页，点一次按钮就能看到两台机器各自的主机名、登录用户和磁盘用量。
 
-**首次使用从这里开始 → [从空白管理机到两台 STG 主机批量巡检](docs/00-start.md)**
+| 位置 | 做什么 |
+|---|---|
+| 机器 A（空机） | 在这里执行下面的命令。A 同时是第一台测试机 |
+| 机器 B（已有 GitLab） | 存放私有仓库，同时是第二台测试机。测试用普通用户读取系统信息 |
+| 现有 K8s | 运行 AWX 网页和自带 Ansible 的执行环境 |
+| 百度云 PostgreSQL | 保存 AWX 的账号、配置、凭据和作业记录 |
 
-在这里按顺序完成 Ansible 安装、GitLab 导入、生成 SSH 密钥和两台主机授权。命令行验证后，按手册部署 AWX，选择手工点 Launch 或用 `-e run_smoke=true` 自动运行并核对两台主机结果。手工清单、百度 BCC 和火山 ECS 使用同一对巡检模板。
+## 第一步　在 A 上操作，把 AWX 装到 K8s
 
-[部署文件清单及初始化](deploy/README.md) · [完整手工安装步骤](docs/01-install.md) · [团队加机与脚本操作](docs/02-operations.md)
+以下按 A 使用 Ubuntu 24.04、两台 Linux 的 SSH 端口都是 22 编写。**不用预装 Ansible，不用准备云 API 密钥、Docker 或 GitLab Runner。** 开始前请确认三件事。
 
-## 从命令行运行同一个 playbook
+- **集群**　请管理员在 A 上配好 kubectl 和 kubeconfig，当前账号可创建 namespace、CRD 和 RBAC，集群可拉取 AWX 镜像。已有 AWX 的集群先让管理员核对版本。以下按新装操作。
+- **数据库**　请 DBA 在百度云 PostgreSQL 准备专用空库和可建表的账号，开启 TLS。拿到内网读写域名、端口、库名、账号和密码。密码避开引号与反斜杠。
+- **网络**　A 能访问 B 的 SSH、GitLab、GitHub、Python 包源和 Ansible Galaxy。K8s 的实际作业网络能访问 A、B 的 SSH，能解析并访问 GitLab HTTPS，也能连接数据库。
 
-仓库根目录就是 Ansible 项目。命令行从这里读取 `ansible.cfg`，用 `-i` 选择 `inventory/` 下的清单，执行 `playbooks/` 下的入口，并从 `roles/` 加载角色。AWX 的 Job Template 选择同一个 playbook，在界面上绑定 Inventory 和 Machine Credential。只做命令行测试时，有 Ansible 和 SSH 客户端的 Linux 管理机就够了，无需部署 AWX、Kubernetes 或 PostgreSQL。
+<details>
+<summary>A 是空机，还没有 kubectl 怎么办？</summary>
+
+向集群管理员索取可信的 kubeconfig 和集群版本。在 A 执行 `mkdir -p -m 700 ~/.kube`，将配置通过安全通道放到 A 的 `~/.kube/config`，仅本人可读。下面在 A 的 Bash 里安装同版本的 kubectl，按提示输入版本（包含 v 和补丁号）。如果已有配置，先核对当前集群，避免覆盖。
 
 ```bash
+(
+  set -eu
+  sudo apt-get update
+  sudo apt-get install -y curl ca-certificates
+  chmod 600 ~/.kube/config
+  read -rp '集群版本，如 v1.32.3：' version
+  cd "$(mktemp -d)"
+  base="https://dl.k8s.io/release/$version/bin/linux/$(dpkg --print-architecture)"
+  curl -fsSLO "$base/kubectl"
+  curl -fsSLO "$base/kubectl.sha256"
+  echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check
+  sudo install -m 0755 kubectl /usr/local/bin/kubectl
+  kubectl config current-context
+  kubectl get nodes
+)
+```
+
+</details>
+
+**在 A 的终端 1** 登录有 sudo 权限的账号，执行以下命令。脚本会显示当前集群，核对无误后输入 `awx`，再按提示填写数据库信息。密码输入时屏幕不回显，连接信息写入集群中的 Secret。脚本只连接外部 PostgreSQL。
+
+```bash
+sudo apt-get update
+sudo apt-get install -y git python3 python3-venv openssh-client openssh-server
+sudo systemctl enable --now ssh
+cd ~
 git clone https://github.com/1056604657/awx-tutorial.git
 cd awx-tutorial
-# 写入真实主机数据前，按首次使用手册把 origin 切换到私有 GitLab。
-ansible --version
+./start install
 ```
 
-1. 确认上一步的 `config file` 指向刚克隆的 `ansible.cfg`。编辑 [STG 手工清单](inventory/baidu/demo/stg/manual.yml)，保留 `pilot` 组和示例别名 `bce-demo-stg-01`，把 `ansible_host`、`ansible_port` 换成目标机的真实地址和端口。
-2. 确认管理机能连目标端口、目标机有兼容的 Python 3，并已把登录公钥加入目标用户的 `~/.ssh/authorized_keys`。将经控制台核实的**服务器主机公钥**按 `bce-demo-stg-01 ssh-ed25519 公钥内容` 加入仓库的 [ssh/known_hosts](ssh/known_hosts)。首次配密钥可跟随[安装手册第 4 节](docs/01-install.md)。
-3. 在仓库根目录执行以下命令。把用户名和私钥路径换成实际值；带口令的私钥可先用 `ssh-add "$login_key"` 加载到已启动的 ssh-agent。
+看到 Web 和 Task 就绪后，在同一终端读取初始密码并开启网页转发。记下密码，保持这个终端开着。
 
 ```bash
-inv=inventory/baidu/demo/stg/manual.yml
-target=bce-demo-stg-01
-login_user=awxops
-login_key="$HOME/.ssh/awx_demo_stg"
-
-ansible-playbook -i "$inv" playbooks/connectivity.yml --limit "$target" --list-hosts
-ansible-playbook -i "$inv" playbooks/connectivity.yml --limit "$target" -u "$login_user" --private-key "$login_key" -v
-ansible-playbook -i "$inv" playbooks/node_report.yml --limit "$target" -u "$login_user" --private-key "$login_key"
+kubectl -n awx get secret awx-admin-password -o jsonpath='{.data.password}' | base64 -d; echo
+kubectl -n awx port-forward --address 127.0.0.1 svc/awx-service 8043:80
 ```
 
-第一条应只列出目标别名，第二条应返回 `pong`，第三条会输出远端主机名、用户名和磁盘信息。之后在 AWX 里选择这两个 playbook 即可复用；还要确认 AWX 执行节点也能通过 SSH 连到目标机。
-
-## 百度云 PostgreSQL 的地址、账号、密码填在哪里？
-
-打开 [postgres-secret.yaml.example](deploy/awx/instance/postgres-secret.yaml.example)。在有 kubectl 的管理机、仓库根目录，首次运行以下命令生成本地配置文件。已生成过则直接编辑，已有值会保留。
+**在你自己的电脑上** 打开终端，把下面的账号和地址换成登录 A 所用的值，建立隧道并保持连接。
 
 ```bash
-pg_file=deploy/awx/instance/postgres-secret.yaml
-(umask 077; test -e "$pg_file" || cp "${pg_file}.example" "$pg_file")
-vi "$pg_file"
+ssh -N -L 8043:127.0.0.1:8043 你的用户名@机器A的IP
 ```
 
-| 本地文件中的字段 | 应填的值 |
-|---|---|
-| `stringData.host` / `port` | 百度云 PostgreSQL 的内网可写端点域名、端口；host 只填域名，端口单独填，如 `"5432"` |
-| `stringData.database` | DBA 为 AWX 准备的数据库名 |
-| `stringData.username` / `password` | 有权在该库执行迁移的数据库用户名、密码 |
+**过关标志**　电脑浏览器打开 [AWX 登录页](http://127.0.0.1:8043)，用 `admin` 和刚才的密码登录。此时页面上的项目和模板交给第二步创建。
 
-GitHub 只保存样例；填有真实密码的 `postgres-secret.yaml` 已列入 .gitignore。安装 Operator、创建 awx 命名空间后，按[安装手册第 3 节](docs/01-install.md)先应用这个 Secret，再应用 [awx.yaml](deploy/awx/instance/awx.yaml)。两者通过 Secret 名称 `awx-baidu-postgres` 关联。
+## 第二步　让 AWX 在 A、B 上跑同一个脚本
 
-## AWX 操作手册
+**先在 B 的 GitLab 网页** 创建一个私有空项目，名称用 `awx-ops`，关闭初始化 README。复制项目的 HTTPS 克隆地址。项目 Settings → Repository → Deploy tokens 中创建一个只勾选 `read_repository` 的令牌，记下生成的用户名和令牌值，供 AWX 拉取代码。
 
-| 你要做的事 | 从这里开始 | 完成标志 |
-|---|---|---|
-| 安装 AWX、接 GitLab、跑第一台 | [从零安装与首次验收](docs/01-install.md) | Jobs 有两条成功记录，能看到远端用户名和主机名 |
-| 给同事授权、加机器、加脚本、查失败 | [团队操作手册](docs/02-operations.md) | 普通同事能运行指定模板，变更可追到 Git 提交 |
-| 接百度云外部 PostgreSQL、找 AWX 配置和 Ansible | [配置与执行环境](docs/04-awx-config.md) | 核对数据库 Secret、CR 和作业 EE |
-| 新建项目，手工加机器或实时查询百度云 / 火山云 | [新项目清单接入](docs/05-inventory.md) | 点 Sync 后看到云主机，运行模板仅选 pilot |
-| 让百度云 API 生成快照清单 | [百度云接入](docs/03-baidu.md) | 拉取指定账号的 BCC，评审清单后在 AWX 同步并复测 |
+**在 B 的可信控制台** 确认已有 Python 3 和 OpenSSH 服务，运行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`，记下指纹。首次从 A 连接 B 时核对指纹，匹配后再确认。准备一个能从 A 登录 B 且有 sudo 权限的系统账号，GitLab 网页账号不能代替它。
 
-## 系统怎么配合
+**回到 A，另开终端 2**，使用同一个 Linux 账号。把下面的示例地址换成刚复制的克隆地址。第一次推送用你个人有写权限的 GitLab 账号和凭据，若 GitLab 要求令牌，可在个人设置中生成带 `write_repository` 权限的访问令牌，推送时当作密码输入。
 
-GitLab 存作业定义、已核对的服务器公钥和清单。AWX 的 **Project** 拉取指定分支，**Inventory** 提供本次可选的机器，**Machine Credential** 提供 SSH 登录身份，**Job Template** 把这三者与一个 playbook 绑在一起。点 Launch 后，Ansible 在 AWX 的执行环境（EE）中通过 SSH 操作目标，结果回到 Jobs。被管机需要 SSH 和兼容的 Python 3，无需安装 AWX 或 Ansible。
-
-云 API 发现和 SSH 执行是两条链路。运维账号拥有跨账号的云管理权限，可以帮助取得或配置各账号的只读身份；目标机私网路由、安全组、系统用户及登录公钥仍须逐一就绪。实时清单可以发现整个账号在该地域的运行中实例，试点作业只执行 pilot 组。
-
-## 仓库布局
-
-```text
-.gitlab-ci.yml                         # 基础校验，有 GitLab Runner 时自动运行
-ansible.cfg                            # SSH 校验、并发、角色查找路径
-deploy/install.sh                      # 安装 AWX 并等待实例就绪
-deploy/awx/operator/                   # 固定版本控制器、CRD 与授权资源
-deploy/bootstrap/                      # 每个环境的 AWX 参数、初始化与作业验收
-deploy/awx/instance/awx.yaml           # AWX 实例、外部 PostgreSQL Secret 引用与副本数
-deploy/awx/instance/postgres-secret.yaml.example  # 百度云数据库连接模板
-accounts/baidu/demo/stg.json           # 项目、环境、地域、纳管实例 ID
-inventory/
-  baidu/demo/{stg,prd,plf}/manual.yml  # 每个项目的三个账号分开维护
-  volcengine/README.md                  # 火山 ECS 动态来源配置
-playbooks/
-  connectivity.yml                     # SSH 与远端 Python 验证
-  node_report.yml                      # UI 选择的巡检入口
-  group_vars/all.yml                   # 两个 playbook 共用 SSH 信任设置
-roles/node_report/
-  tasks/main.yml                       # 执行与回显
-  files/node_report.sh                 # 随角色传到目标主机的脚本
-ssh/known_hosts                        # 已核对的服务器公钥，以主机别名索引
-tools/prepare-target.sh                # 在目标机创建用户并授权登录公钥
-tools/validate.sh                      # 本地和 CI 共用的解析与语法检查
-deploy/inventory-ee/Dockerfile          # 运行云发现脚本的执行环境
-tools/cloud_inventory.py                # AWX 直接同步 BCC / ECS
-tools/baidu/{snapshot.py,requirements.txt}
-docs/                                  # 安装、日常操作、云清单接入
+```bash
+cd ~/awx-tutorial
+git remote set-url origin https://gitlab.example.com/ops/awx-ops.git
+git remote -v
+./start prepare
 ```
 
-每增加一个项目，复制 demo 的目录结构；每个「云厂商 × 项目 × 环境」绑定独立 AWX Inventory 和 Machine Credential。首次只创建 STG 对象。跨环境复用 playbook 和角色，环境差异放到对应清单的组变量或主机变量中。需要复用同一组配置任务时，在角色下增加 defaults、templates 或 handlers。
+脚本会询问 **A、B 的内网 IP** 和 **B 上已有的、能执行 sudo 的 SSH 用户名**。按提示给新密钥设置口令并记好。
+
+脚本在两台机器创建或复用普通账号 `awxops`（如已存在，先确认是专用低权限账号），安装登录公钥，并生成下面两个文件。私钥保存在 A 的 `~/.ssh/awx_pilot`。确认 Git 远端指向自己的私有项目，再提交这两个文件。私钥、密码和令牌都不能提交。将下面的姓名和邮箱换成你自己的 GitLab 信息。
+
+```bash
+git config user.name "你的姓名"
+git config user.email "你的公司邮箱"
+git add inventory/pilot.yml ssh/known_hosts
+git --no-pager diff --cached
+```
+
+确认只有两台的内网 IP 和服务器公钥后执行下面三行。
+
+```bash
+git commit -m "Add machines A and B for the AWX trial"
+git push -u origin main
+./start test
+```
+
+按提示输入 GitLab 令牌用户名、AWX 管理员密码、只读令牌值和刚设置的 SSH 密钥口令。脚本会在 A 的独立 Python 环境安装 Ansible，连接 AWX，创建项目、主机清单和作业模板，先检查连通性，再逐台运行[只读巡检脚本](roles/node_report/files/node_report.sh)。两次作业都核对实际执行的主机名单。
+
+**过关标志**　在网页左侧 Jobs 点开最新的巡检作业。输出中 `machine-a` 和 `machine-b` 各有一份结果，主机名与实机相符，登录用户为 `awxops`，两台都是 `failed=0`、`unreachable=0`。再到 Templates 搜索 `node_report`，点对应模板的火箭按钮，就能手工复跑。
+
+<details>
+<summary>如果卡住，按当前步骤排查</summary>
+
+- **安装**　在 A 执行 `kubectl -n awx get pods` 和 `kubectl -n awx get events --sort-by=.lastTimestamp`。镜像拉取失败查集群出口，迁移失败查数据库白名单和建表权限。安装脚本重跑会复用已存在的数据库 Secret。
+- **登录**　确认 A 的端口转发和电脑的 SSH 隧道都还在运行。端口转发中断时只需重开转发。
+- **准备机器**　确认能从 A 以已有管理员身份 SSH 登录 B。主机指纹变化时先向管理员确认机器身份。
+- **同步或执行**　确认两份文件已进入私有 GitLab 的 main，AWX 能从集群访问 GitLab 的 HTTPS 地址和 A、B 的 SSH 端口。GitLab 用内部证书时按[管理员参考](docs/advanced.md)配置 CA。修复后重跑对应步骤。
+
+</details>
+
+## 第三步　交给同事正式使用
+
+1. 请平台管理员给 AWX 配内网 HTTPS 地址，备份数据库和应用加密密钥并验证恢复。
+2. 在 AWX 的 Users → Add 给同事建个人账号，再到 Teams → `ops-baidu-pilot-stg` → Users → Add 将同事加入试点团队，让同事用自己的账号在 Templates 点一次巡检，并在 Jobs 查看两台机器的结果。
+3. 正式项目从一个 STG 环境开始，使用独立的 SSH 密钥、主机清单和执行团队。日常只需要看[团队手册](docs/team.md)，里面有加机器、加脚本、定时执行和排错步骤。
+
+接入百度云或火山云自动发现、批量开通项目，或单独用命令行运行 Ansible 时，再查[管理员参考](docs/advanced.md)。
