@@ -77,11 +77,11 @@ ssh-keygen -t ed25519 -f ~/.ssh/awx_demo_stg -C awx-demo-stg
 cat ~/.ssh/awx_demo_stg.pub
 ```
 
-目标机由管理员创建普通用户（示例 awxops），确认 home、登录 shell 和 sshd 公钥登录可用。以 **awxops 用户** 执行下列命令，把示例整行换成刚生成的真实公钥，保留原有授权。PoC 两个作业均无需 sudo。
+目标机由管理员预置普通账号 hmkc，确认 home、登录 shell 和 sshd 公钥登录可用。以 **hmkc 用户** 执行下列命令，把示例整行换成刚生成的真实公钥，保留原有授权。PoC 两个作业均无需 sudo。
 
 ```sh
 install -d -m 700 ~/.ssh
-printf '%s\n' 'ssh-ed25519 AAAA替换为实际公钥 awx-demo-stg' >> ~/.ssh/authorized_keys
+printf '%s\n' 'restrict ssh-ed25519 AAAA替换为实际公钥 awx-demo-stg' >> ~/.ssh/authorized_keys
 chmod 600 ~/.ssh/authorized_keys
 command -v python3
 ```
@@ -99,7 +99,7 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 
 左侧菜单名称可能随语言变化。以下对象全部放在同一个 Organization（PoC 可用 Default）。
 
-1. **Resources → Credentials → Add**。创建 gitlab-ops-read，类型 Source Control，Username 填 Deploy Token 用户名，Password 填 token 值。再建 ssh-demo-stg，类型 Machine，Username 填 awxops，SSH Private Key 粘贴管理机 ~/.ssh/awx_demo_stg 的完整私钥（含首尾行），Private Key Passphrase 填口令。权限提升留空。
+1. **Resources → Credentials → Add**。创建 gitlab-ops-read，类型 Source Control，Username 填 Deploy Token 用户名，Password 填 token 值。再建 ssh-demo-stg，类型 Machine，Username 填 hmkc，SSH Private Key 粘贴管理机 ~/.ssh/awx_demo_stg 的完整私钥（含首尾行），Private Key Passphrase 填口令。权限提升留空。
 2. **Projects → Add**。名称 ops-ansible，Source Control Type 选 Git，URL 填私有项目 HTTPS clone 地址，Branch 填 main，Credential 选 gitlab-ops-read。保存后点 Sync，进入同步任务看状态 Successful 和 commit。若为内部 CA，由管理员按 Operator 的 bundle_cacert_secret 配置 GitLab CA。
 3. **Inventories → Add → Inventory**。命名 inv-baidu-demo-stg。在 Sources → Add 中命名 git-manual，Source 选 Sourced from a Project，Project 选 ops-ansible，Inventory file 选或输入 inventory/baidu/demo/stg/manual.yml。该库存仅由此来源管理，勾选 Overwrite 和 Overwrite Variables 以同步移除的主机及旧变量。保存后点该 Source 的 Sync。检查 Hosts 只有 bce-demo-stg-01，Groups → pilot 有该成员，主机变量显示真实地址。
 4. **Templates → Add → Job Template**。按下表创建两份，Job Type 选 Run，执行环境用 Operator 配套默认 EE。Inventory、Project、Credentials、Playbook、Limit 全部固定。关闭 Privilege Escalation，首次关闭 Prompt on launch、额外变量输入和并发作业。Forks 用 1 即可。
@@ -111,7 +111,7 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 
 5. 点 **STG-连通检查 → Launch**，在 Jobs 打开本次作业，点 Run Ansible ping 事件查看返回值 pong。ping 模块验证 SSH 和远端 Python。再点 **STG-主机巡检 → Launch**，看 Show report 事件内的 host、kernel、user 和根分区数据。保存 Job ID、Inventory、Limit、Git revision 与实际主机名做验收记录。
 
-**通过条件**：两次 PLAY RECAP 都列出预期的一台主机，failed=0、unreachable=0；巡检 user=awxops，主机名符合目标。绿色但显示 no hosts matched 或主机数为零，按未通过处理。按团队手册加第二台，复跑两份模板并确认每台都有独立结果。
+**通过条件**：两次 PLAY RECAP 都列出预期的一台主机，failed=0、unreachable=0；巡检 user=hmkc，主机名符合目标。绿色但显示 no hosts matched 或主机数为零，按未通过处理。按团队手册加第二台，复跑两份模板并确认每台都有独立结果。
 
 参考：[AWX Operator 安装](https://ansible.readthedocs.io/projects/awx-operator/en/latest/installation/basic-install.html) · [固定版本源码](https://github.com/ansible/awx-operator/tree/2.19.1) · [自定义 CA](https://ansible.readthedocs.io/projects/awx-operator/en/latest/user-guide/advanced-configuration/trusting-a-custom-certificate-authority.html) · [AWX 用户指南](https://ansible.readthedocs.io/projects/awx/en/24.6.1/userguide/index.html)
 
@@ -125,10 +125,10 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```bash
 . .venv/bin/activate
 eval "$(ssh-agent -s)"
-ssh-add ~/.ssh/awx_pilot
+ssh-add ~/.ssh/awx_pilot_hmkc
 ansible-playbook -i inventory/pilot.yml playbooks/connectivity.yml --list-hosts
-ansible-playbook -i inventory/pilot.yml -u awxops --private-key ~/.ssh/awx_pilot playbooks/connectivity.yml -v
-ansible-playbook -i inventory/pilot.yml -u awxops --private-key ~/.ssh/awx_pilot playbooks/node_report.yml
+ansible-playbook -i inventory/pilot.yml -u hmkc --private-key ~/.ssh/awx_pilot_hmkc playbooks/connectivity.yml -v
+ansible-playbook -i inventory/pilot.yml -u hmkc --private-key ~/.ssh/awx_pilot_hmkc playbooks/node_report.yml
 ```
 
 单独使用 Ansible 时，在管理机用 Python 3.12 执行 `python3 -m venv .venv` 和 `.venv/bin/python -m pip install ansible-core==2.17.14`。创建自己的 pilot 组清单，按团队手册登记服务器公钥，再将上述命令的路径换成实际清单和登录密钥。
@@ -151,7 +151,7 @@ ansible-galaxy collection install -r deploy/bootstrap/requirements.yml
 
 Git 和 UI 模式都用 manual_host 指定第一台。两台验收时，按 site.yml.example 中的注释填写 additional_hosts。每次重跑会按这些别名重设模板 Limit。
 
-填写真实 git_url、git_branch、git_username、ssh_username、ssh_private_key_file。organization 默认为现有的 Default。project_code、environment_code、provider 和 region 标识这份库存所属的项目、环境、云和地域。
+填写真实 git_url、git_branch、git_username、ssh_private_key_file。ssh_username 保持 hmkc。organization 默认为现有的 Default。project_code、environment_code、provider 和 region 标识这份库存所属的项目、环境、云和地域。
 
 | source_mode | 还要填哪些内容 | 如何添加下一台 |
 |---|---|---|
@@ -423,5 +423,43 @@ BEGIN;
 CREATE TABLE awx_install_probe (id integer);
 ROLLBACK;
 ```
+
+</details>
+
+## 云主机首次启动
+
+新建机器时就要有可信的登录方式。优先让公司镜像与账号平台负责基础加固、补丁、Python 3、OpenSSH、日志审计、时间同步和 hmkc 的授权。禁止复制其他实例的 SSH 主机私钥。云厂商 API 拉取的是资产信息，不能代替首次授权。
+
+<details>
+<summary>仅限允许 cloud-init 和本地账号的新测试机，展开查看示例</summary>
+
+下面是新建 Ubuntu 测试机的用户数据示例，供平台管理员先在隔离环境验证。确认镜像支持 cloud-init、数据源已启用、现有默认管理账号符合公司策略并且有控制台恢复途径。使用集中身份管理的机器请改用公司的开户流程。不要在现有 GitLab 服务器上重新执行首次启动流程。
+
+```yaml
+#cloud-config
+users:
+  - default
+  - name: hmkc
+    lock_passwd: true
+    shell: /bin/bash
+    sudo: false
+    ssh_authorized_keys:
+      - "restrict ssh-ed25519 REPLACE_WITH_APPROVED_PUBLIC_KEY_BODY awx-stg"
+package_update: false
+package_upgrade: false
+package_reboot_if_required: false
+```
+
+把示例公钥整行替换为对应项目和环境的受限登录公钥。只能放公钥，不要放 GitLab 令牌、云密钥、登录私钥或 sudo 密码。示例锁定新账号的密码登录，不授予 sudo，不改动全局 SSH 策略。它不能撤销已有账号或其他策略已经授予的权限。首次启动由镜像内部的系统服务执行，仍需平台团队审批。
+
+如公司批准在新机首次启动时安装指定补丁，可在**隔离测试镜像**中将上面的 `package_update` 改为 `true`，并在同一级增加下方的包清单。使用公司签名的软件源快照，版本填安全团队批准的完整版本，先核对依赖和服务重启影响。不要直接套用占位符。对已投产的主机走维护窗口，不重跑 cloud-init。
+
+```yaml
+packages:
+  - [openssl, "REPLACE_WITH_APPROVED_UBUNTU_VERSION"]
+```
+
+
+上线前在云控制台运行 `cloud-init status --wait`、`id hmkc`、`python3 --version` 和 `cat /etc/ssh/ssh_host_ed25519_key.pub`。核对已批准的账号权限及唯一的服务器公钥，按实际别名登记，再执行[团队验收](team.md#新机上线与补丁验收)。补丁由公司镜像或专用平台安装。
 
 </details>

@@ -6,13 +6,13 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-import re
+import pwd
 import subprocess
 import sys
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
-KEY = Path.home() / ".ssh/awx_pilot"
+KEY = Path.home() / ".ssh/awx_pilot_hmkc"
 INVENTORY = Path("inventory/pilot.yml")
 KNOWN_HOSTS = Path("ssh/known_hosts")
 
@@ -62,36 +62,19 @@ all:
 """
     if INVENTORY.exists() and INVENTORY.read_text() != inventory:
         sys.exit("已有 inventory/pilot.yml 与本次输入不同。请核对清单，避免覆盖已有机器。")
-    user = input("B 上已有的可 sudo 的 SSH 用户名：").strip()
-    if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9._-]*", user):
-        sys.exit("请只填用户名。")
-    login = f"{user}@{address_b}"
-    KEY.parent.mkdir(mode=0o700, exist_ok=True)
-    pub = KEY.with_suffix(".pub")
-    if not KEY.exists() and not pub.exists():
-        run("ssh-keygen", "-t", "ed25519", "-f", KEY, "-C", "awx-pilot")
-    if not KEY.is_file() or not pub.is_file():
-        sys.exit("请检查 ~/.ssh/awx_pilot 和对应的 .pub 公钥是否齐全。")
 
-    script = "tools/prepare-target.sh"
-    with pub.open() as key:
-        host_a = run("sudo", "bash", script, "machine-a", stdin=key, capture=True)
-    # Use the authenticated administrator connection for enrollment and host identity.
-    remote = run("ssh", login, "mktemp -d", capture=True)
-    if not re.fullmatch(r"/tmp/tmp\.[a-zA-Z0-9]+", remote):
-        sys.exit("无法在 B 上建立临时目录。请检查 SSH 登录输出。")
-    try:
-        run("scp", script, pub, f"{login}:{remote}/")
-        run("ssh", "-t", login,
-            f"sudo bash {remote}/prepare-target.sh machine-b < {remote}/awx_pilot.pub")
-        public_key = run("ssh", login, "cat /etc/ssh/ssh_host_ed25519_key.pub", capture=True)
-    finally:
-        run("ssh", login, f"rm -f {remote}/prepare-target.sh {remote}/awx_pilot.pub && rmdir {remote}")
-    if not public_key.startswith("ssh-ed25519 ") or not host_a.startswith("machine-a ssh-ed25519 "):
-        sys.exit("请核对 A 和 B 的 SSH 主机公钥。")
-    host_b = "machine-b " + " ".join(public_key.split()[:2])
+    def host_key(alias):
+        parts = input(f"粘贴 {alias} 的 SSH 服务器公钥整行（ssh-ed25519 开头）：").split()
+        if len(parts) < 2 or parts[0] != "ssh-ed25519":
+            sys.exit("请在该机可信控制台执行 cat /etc/ssh/ssh_host_ed25519_key.pub。")
+        key = " ".join(parts[:2])
+        run("ssh-keygen", "-lf", "-", input=key + "\n")
+        return f"{alias} {key}"
+
+    host_a = host_key("machine-a")
+    host_b = host_key("machine-b")
     if host_a.split()[2] == host_b.split()[2]:
-        sys.exit("A 和 B 的主机密钥相同，请检查地址和服务器身份。")
+        sys.exit("A 和 B 的主机密钥相同，请检查服务器身份。")
     trust = KNOWN_HOSTS.read_text().splitlines()
     for entry in (host_a, host_b):
         alias = entry.split()[0]
@@ -100,9 +83,23 @@ all:
             sys.exit(f"{alias} 的主机公钥已变化，请先找管理员核实 ssh/known_hosts。")
         if not old:
             trust.append(entry)
+
+    KEY.parent.mkdir(mode=0o700, exist_ok=True)
+    pub = KEY.with_suffix(".pub")
+    if not KEY.exists() and not pub.exists():
+        run("ssh-keygen", "-t", "ed25519", "-f", KEY, "-C", "awx-pilot")
+    if not KEY.is_file() or not pub.is_file():
+        sys.exit("请检查 ~/.ssh/awx_pilot_hmkc 和对应的 .pub 公钥是否齐全。")
+
+    key = pub.read_text().strip().split()
+    if len(key) < 2 or key[0] != "ssh-ed25519" or key[1] in (host_a.split()[2], host_b.split()[2]):
+        sys.exit("请检查试点用户密钥。登录密钥和服务器密钥必须分开。")
+    run("ssh-keygen", "-lf", pub)
     KNOWN_HOSTS.write_text("\n".join(trust) + "\n")
     INVENTORY.write_text(inventory)
-    print("两台已授权。请核对 inventory/pilot.yml 和 ssh/known_hosts 并提交到私有 GitLab 的 main。")
+    print("清单已生成，尚未修改目标机。请通过公司批准的渠道向 A、B 的 hmkc 分发下面一整行公钥：")
+    print(f"restrict ssh-ed25519 {key[1]} awx-pilot-hmkc")
+    print("授权完成后，按 README 提交 inventory/pilot.yml 和 ssh/known_hosts 到私有 GitLab。")
 
 
 def test_pair():
@@ -130,7 +127,7 @@ def test_pair():
     env.update(CONTROLLER_HOST="http://127.0.0.1:8043", CONTROLLER_USERNAME="admin",
                CONTROLLER_PASSWORD=getpass.getpass("AWX admin 密码："),
                GITLAB_READ_TOKEN=getpass.getpass("GitLab 只读 Deploy Token："),
-               SSH_KEY_PASSPHRASE=getpass.getpass("生成 awx_pilot 密钥时设置的口令："))
+               SSH_KEY_PASSPHRASE=getpass.getpass("生成 awx_pilot_hmkc 密钥时设置的口令："))
     if not site["git_username"] or not env["CONTROLLER_PASSWORD"] or not env["GITLAB_READ_TOKEN"]:
         sys.exit("请填写 GitLab Deploy Token 用户名、令牌值和 AWX 管理员密码。")
     run(".venv/bin/ansible-playbook", "-i", "localhost,", "deploy/bootstrap/configure.yml",
@@ -143,14 +140,17 @@ if __name__ == "__main__":
     actions = {"install": install, "prepare": prepare, "test": test_pair}
     parser = argparse.ArgumentParser(
         description="首次使用请跟随 README，在 A 上分三步运行。",
-        epilog="install 安装 AWX ｜ prepare 授权 A、B 并生成清单 ｜ test 通过 AWX 巡检两台机器",
+        epilog="install 安装 AWX ｜ prepare 生成公钥和双机清单 ｜ test 通过 AWX 巡检两台机器",
     )
     parser.add_argument("step", choices=actions)
     if len(sys.argv) == 1:
         parser.print_help()
         sys.exit(0)
     try:
-        actions[parser.parse_args().step]()
+        step = parser.parse_args().step
+        if os.geteuid() == 0 or pwd.getpwuid(os.geteuid()).pw_name == "hmkc":
+            sys.exit("请用 A 上独立的非 root 管理账号运行，不要把管理凭据放在目标账号 hmkc 下。")
+        actions[step]()
     except (EOFError, KeyboardInterrupt):
         sys.exit("操作已中止。")
     except (ValueError, OSError, subprocess.CalledProcessError) as error:

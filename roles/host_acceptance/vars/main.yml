@@ -1,0 +1,13 @@
+---
+# Keep empty until the security team approves an exact release for each OS/arch.
+# Replace {} with reviewed entries. Never copy a production version from a sample.
+approved_profiles: {}
+# approved_profiles:
+#   Ubuntu-24.04-x86_64:
+#     approval: "CHANGE-ID"
+#     packages:
+#       openssh-server: "APPROVED-DEB-VERSION"
+#   Rocky-9.5-x86_64:
+#     approval: "CHANGE-ID"
+#     packages:
+#       openssh-server: "0:APPROVED-VERSION-RELEASE"

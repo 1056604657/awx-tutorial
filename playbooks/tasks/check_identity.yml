@@ -1,0 +1,25 @@
+---
+- name: Reject unexpected connection settings before connecting
+  ansible.builtin.assert:
+    that:
+      - ansible_connection | default('ssh') in ['smart', 'ssh']
+      - ansible_user == 'hmkc'
+      - ansible_ssh_user | default('hmkc') == 'hmkc'
+      - not (ansible_become | default(false) | bool)
+    fail_msg: "只允许使用 hmkc 通过 SSH 登录，禁止启用提权。"
+    quiet: true
+
+- name: Read the actual user IDs without privilege escalation
+  ansible.builtin.setup:
+    gather_subset: ['!all', '!min', user]
+  register: login_check
+
+- name: Require the real and effective UIDs of the hmkc account
+  ansible.builtin.assert:
+    that:
+      - login_check.ansible_facts.ansible_user_id == 'hmkc'
+      - login_check.ansible_facts.ansible_user_uid > 0
+      - login_check.ansible_facts.ansible_real_user_id == login_check.ansible_facts.ansible_user_uid
+      - login_check.ansible_facts.ansible_effective_user_id == login_check.ansible_facts.ansible_user_uid
+    fail_msg: "目标机必须使用非零 UID 的 hmkc，已停止后续任务。"
+    quiet: true

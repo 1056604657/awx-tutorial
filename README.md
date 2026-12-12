@@ -15,7 +15,7 @@
 
 - **集群**　请管理员在 A 上配好 kubectl 和 kubeconfig，当前账号可创建 namespace、CRD 和 RBAC，集群可拉取 AWX 镜像。已有 AWX 的集群先让管理员核对版本。以下按新装操作。
 - **数据库**　请 DBA 在百度云 PostgreSQL 准备专用空库和可建表的账号，开启 TLS。拿到内网读写域名、端口、库名、账号和密码。密码避开引号与反斜杠。
-- **网络**　A 能访问 B 的 SSH、GitLab、GitHub、Python 包源和 Ansible Galaxy。K8s 的实际作业网络能访问 A、B 的 SSH，能解析并访问 GitLab HTTPS，也能连接数据库。
+- **网络**　A 能访问 GitLab、GitHub、Python 包源和 Ansible Galaxy。K8s 的实际作业网络能访问 A、B 的 SSH，能解析并访问 GitLab HTTPS，也能连接数据库。
 
 <details>
 <summary>A 是空机，还没有 kubectl 怎么办？</summary>
@@ -42,7 +42,7 @@
 
 </details>
 
-**在 A 的终端 1** 登录有 sudo 权限的账号，执行以下命令。脚本会显示当前集群，核对无误后输入 `awx`，再按提示填写数据库信息。密码输入时屏幕不回显，连接信息写入集群中的 Secret。脚本只连接外部 PostgreSQL。
+**在 A 的终端 1** 用你个人的非 root 管理账号登录，安装软件需要获批的 sudo 权限。这个账号保管 kubeconfig，必须与目标机的 `hmkc` 分开。若无安装权限，让平台团队预装软件。软件已备好时从 `cd ~` 开始执行。脚本会显示当前集群，核对无误后输入 `awx`，再按提示填写数据库信息。密码输入时屏幕不回显，连接信息写入集群中的 Secret。脚本只连接外部 PostgreSQL。
 
 ```bash
 sudo apt-get update
@@ -71,51 +71,32 @@ ssh -N -L 8043:127.0.0.1:8043 你的用户名@机器A的IP
 
 ## 第二步　让 AWX 在 A、B 上跑同一个脚本
 
-**保持第一步的两个转发窗口开着。** 先确认 A 能登录 B，再把代码放进 GitLab。下面每次只复制一个代码框，成功后再继续。
+**保持第一步的两个转发窗口开着。** 你用个人账号登录 AWX 网页，AWX 用普通账号 `hmkc` 登录 A 和 B。两份试点作业都不使用 sudo。无需 A 以管理员身份登录 B。已部署旧版的团队先看[账号切换步骤](docs/team.md#已用过旧版试点)。
 
-### 2.1 在 B 上查用户名和主机指纹
+### 2.1 在 A 和 B 上分别检查普通账号
 
-打开百度云控制台（或你平时用来管理 B 的控制台），找到**装了 GitLab 的那台服务器 B**，点「远程连接」进入 Linux 终端。用平时管理 B 的系统账号登录。这里不用打开 GitLab 网页。
+通过云控制台分别打开 A、B 的 Linux 终端。每台执行一次下面的命令。
+
+```bash
+hostname
+hostname -I
+id hmkc
+python3 --version
+if systemctl is-active --quiet ssh || systemctl is-active --quiet sshd; then echo "SSH 正在运行"; else echo "请检查 SSH 服务"; fi
+cat /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+- 记下每台的内网 IPv4 和最后一行 `ssh-ed25519` 开头的**服务器公钥**，用于让 AWX 认出这台机器。多个 IP 时以云控制台内网地址为准。只复制 `.pub` 文件的内容。
+- 确认能看到 Python 3 和「SSH 正在运行」。`id hmkc` 应返回非零 UID。若账号不存在、是个人账号，或有管理员权限，先让账号管理员准备获准的低权限自动化账号。不要把个人的登录密钥交给 AWX。
+
+### 2.2 在 A 上另开一个终端
+
+使用第一步安装 AWX 时的个人管理账号。执行下面两行，确认第一行输出的是你的账号，第二行显示仓库路径。
 
 ```bash
 whoami
-hostname
-hostname -I
-python3 --version
-if systemctl is-active --quiet ssh || systemctl is-active --quiet sshd; then echo "SSH 正在运行"; else echo "请检查 SSH 服务"; fi
-ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+cd ~/awx-tutorial && pwd
 ```
-
-- 前三行依次是 **B 的登录用户名、主机名、IP 地址**。有多个 IP 时，用云控制台显示的 B 内网 IPv4。
-- 接着应看到 `Python 3.x.x` 和 `SSH 正在运行`。最后一行形如 `256 SHA256:abc… 主机名 (ED25519)`。保留这个窗口，稍后要核对 `SHA256:` 开头的完整字符串。这条命令只显示指纹，不会更换密钥。
-- 如果缺少 Python、SSH 服务或公钥文件，先请 B 的管理员检查。若你只有 GitLab 网页账号，请管理员提供一个能从 A 登录 B、能用 `sudo` 执行管理命令的 Linux 账号。
-
-### 2.2 在 A 上试着登录 B
-
-在自己电脑上**再开一个终端**。用第一步连接 A 时的用户名和地址，执行 `ssh 你的用户名@机器A的IP`。例如 `ssh ubuntu@10.0.0.11`。如果一直用云控制台，直接再打开一个 A 的登录窗口。
-
-在 **A 的新终端**中执行下面这段。按提示输入 B 的信息，例如 `10.0.0.12` 和 `ubuntu`。请填你在 2.1 查到的真实值。
-
-```bash
-(
-  read -rp 'B 的内网 IPv4：' b_ip
-  read -rp 'B 的 Linux 登录用户名：' b_user
-  ssh -t -o HostKeyAlgorithms=ssh-ed25519 "$b_user@$b_ip" 'hostname && whoami && sudo id -u'
-)
-```
-
-1. 首次连接可能询问 `Are you sure you want to continue connecting`。把上方的 `SHA256:…` 与 2.1 对照，完整一致才输入 `yes`。不一致就按 Ctrl+C 停下，核对 IP 和服务器身份。
-2. 如果出现 `密码` 或 `password` 提示，输入 **B 的 Linux 账号密码**。输入时不会显示字符。使用已授权的 SSH 密钥时可能跳过登录密码。
-3. **看到 B 的主机名、用户名和数字 `0` 就通过了。** 命令会自动回到 A。后续所有命令都在这个窗口执行。
-
-<details>
-<summary>没有看到 0，怎么办？</summary>
-
-- `Connection timed out` 或 `Connection refused`。检查 A 到 B 内网 IP 的 TCP 22 端口、安全组和 B 的 SSH 服务。
-- `Permission denied (publickey)`。B 只接受密钥时，A 需要已有的登录授权。请管理员为 A 上的管理账号配置到 B 的 SSH 登录，完成后重试。后面新建的 `awx_pilot` 密钥供 AWX 作业使用。
-- `not in the sudoers file` 或提示无权执行。请 B 的管理员用获准的管理账号完成授权。
-
-</details>
 
 ### 2.3 在浏览器准备 GitLab 项目
 
@@ -131,7 +112,7 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 
 ### 2.4 在 A 上准备两台机器
 
-回到刚才看到数字 `0` 的终端。执行下面这段，提示时粘贴项目 HTTPS 地址并回车。
+回到 A 的 2.2 终端。执行下面这段，提示时粘贴项目 HTTPS 地址并回车。
 
 ```bash
 cd ~/awx-tutorial && (
@@ -140,15 +121,42 @@ cd ~/awx-tutorial && (
 )
 ```
 
-确认 `fetch` 和 `push` 两行都指向你们的**私有 GitLab 项目**。如果还显示 `github.com`，先停下检查地址。接下来会创建或复用两台机器上的 `awxops` 账号并添加登录公钥。若已有这个账号，先确认它是专用的低权限账号。
+确认 `fetch` 和 `push` 两行都指向你们的**私有 GitLab 项目**。如果还显示 `github.com`，先停下检查地址。
 
 ```bash
 ./start prepare
 ```
 
-按顺序填 A 的内网 IPv4、B 的内网 IPv4、2.2 登录 B 的用户名。看到 `Enter passphrase` 时，给新生成的 AWX 密钥设置一个口令，再输一次确认并保存。若提示 `[sudo] password for ...`，按当前操作的机器输入对应的 Linux 密码。期间可能多次登录 B。
+按提示输入 A、B 的内网 IPv4，再依次粘贴 2.1 取得的 A、B 服务器公钥。看到 `Enter passphrase` 时为新密钥设置口令并保存。私钥留在 A 管理账号的 `~/.ssh/awx_pilot_hmkc`，脚本只在本地生成文件。
 
-看到「两台已授权」再继续。私钥留在 A 的 `~/.ssh/awx_pilot`，下面只提交清单和服务器公钥。
+**接下来要让两台机器接受 AWX 登录。** 将脚本最后输出的 `restrict ssh-ed25519 … awx-pilot-hmkc` 整行**登录公钥**交给账号管理员，通过公司的公钥管理平台分发到 A 和 B 的 `hmkc` 账号。它和 2.1 的服务器公钥用途不同。
+
+<details>
+<summary>公司允许在机器上手工登记公钥时，怎么操作？</summary>
+
+由授权人员在 A、B 的控制台分别以 `hmkc` 身份执行下面这段，按提示粘贴刚才的登录公钥。若公司统一管理 authorized_keys，请走统一平台，跳过这段。
+
+```bash
+(
+  set -eu
+  test "$(id -un)" = hmkc && test "$(id -u)" != 0 || exit 1
+  read -rp '粘贴 restrict 开头的登录公钥：' key
+  [[ "$key" =~ ^restrict[[:space:]]ssh-ed25519[[:space:]]([A-Za-z0-9+/=]+)[[:space:]]awx-pilot-hmkc$ ]] || exit 1
+  body=${BASH_REMATCH[1]}
+  ssh-keygen -lf /dev/stdin <<< "ssh-ed25519 $body"
+  umask 077
+  mkdir -p ~/.ssh
+  chmod 700 ~/.ssh
+  touch ~/.ssh/authorized_keys
+  chmod 600 ~/.ssh/authorized_keys
+  grep -Fq -- "$body" ~/.ssh/authorized_keys || printf '\n%s\n' "$key" >> ~/.ssh/authorized_keys
+  echo '该公钥已登记'
+)
+```
+
+</details>
+
+两台都登记完成后，再回到 A 的个人管理账号窗口继续。
 
 ### 2.5 在 A 上把代码推到 GitLab
 
@@ -183,18 +191,18 @@ git commit -m "Add machines A and B for the AWX trial" && git push -u origin mai
 | GitLab Deploy Token 的用户名 | 2.3 创建只读令牌时显示的 Username |
 | AWX admin 密码 | 第一步登录 AWX 网页的密码 |
 | GitLab 只读 Deploy Token | 2.3 的只读令牌值 |
-| 生成 awx_pilot 密钥时设置的口令 | 2.4 自己设置的口令 |
+| 生成 awx_pilot_hmkc 密钥时设置的口令 | 2.4 自己设置的口令 |
 
 脚本会在 A 上安装 Ansible，配置 AWX 项目、清单和模板，再通过 AWX 检查连通性、逐台执行[只读巡检脚本](roles/node_report/files/node_report.sh)。
 
-**过关标志**　在网页左侧 Jobs 点开最新的巡检作业。输出中 `machine-a` 和 `machine-b` 各有一份结果，主机名与实机相符，登录用户为 `awxops`，两台都是 `failed=0`、`unreachable=0`。再到 Templates 搜索 `node_report`，点对应模板的火箭按钮，就能手工复跑。
+**过关标志**　在网页左侧 Jobs 点开最新的巡检作业。输出中 `machine-a` 和 `machine-b` 各有一份结果，主机名与实机相符，登录用户为 `hmkc`，两台都是 `failed=0`、`unreachable=0`。再到 Templates 搜索 `node_report`，点对应模板的火箭按钮，就能手工复跑。
 
 <details>
 <summary>如果卡住，按当前步骤排查</summary>
 
 - **安装**　在 A 执行 `kubectl -n awx get pods` 和 `kubectl -n awx get events --sort-by=.lastTimestamp`。镜像拉取失败查集群出口，迁移失败查数据库白名单和建表权限。安装脚本重跑会复用已存在的数据库 Secret。
 - **登录**　确认 A 的端口转发和电脑的 SSH 隧道都还在运行。端口转发中断时只需重开转发。
-- **准备机器**　确认能从 A 以已有管理员身份 SSH 登录 B。主机指纹变化时先向管理员确认机器身份。
+- **准备机器**　出现 `Permission denied (publickey)` 时，核对两台的 `hmkc` 是否收到 2.4 的登录公钥。主机指纹变化时先向管理员确认机器身份。
 - **同步或执行**　确认两份文件已进入私有 GitLab 的 main，AWX 能从集群访问 GitLab 的 HTTPS 地址和 A、B 的 SSH 端口。GitLab 用内部证书时按[管理员参考](docs/advanced.md)配置 CA。修复后重跑对应步骤。
 
 </details>
@@ -204,5 +212,7 @@ git commit -m "Add machines A and B for the AWX trial" && git push -u origin mai
 1. 请平台管理员给 AWX 配内网 HTTPS 地址，备份数据库和应用加密密钥并验证恢复。
 2. 在 AWX 的 Users → Add 给同事建个人账号，再到 Teams → `ops-baidu-pilot-stg` → Users → Add 将同事加入试点团队，让同事用自己的账号在 Templates 点一次巡检，并在 Jobs 查看两台机器的结果。
 3. 正式项目从一个 STG 环境开始，使用独立的 SSH 密钥、主机清单和执行团队。日常只需要看[团队手册](docs/team.md)，里面有加机器、加脚本、定时执行和排错步骤。
+
+**新云主机上线**　先用公司镜像准备账号和补丁，再由 AWX 做[安全基线与补丁验收](docs/team.md#新机上线与补丁验收)。云上发现的机器不会自动获得变更权限。
 
 接入百度云或火山云自动发现、批量开通项目，或单独用命令行运行 Ansible 时，再查[管理员参考](docs/advanced.md)。

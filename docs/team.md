@@ -4,9 +4,11 @@
 
 ## 正式使用前
 
+本仓库用于试点。正式接入前，按公司流程审核 AWX、Operator、执行镜像与 Ansible 版本的维护状态和漏洞。当前管理机固定的 ansible-core 2.17 已结束上游维护，应在隔离环境验证受支持的版本、镜像摘要和回退方案后再上线。
+
 1. **给团队一个固定入口。** 试点的端口转发随终端关闭而结束。请平台管理员用现有内网域名和 TLS 证书，将 HTTPS Ingress 指向 awx 命名空间的 awx-service 端口 80，验证登录和 Jobs 实时输出。
 2. **验证恢复。** DBA 备份百度云 PostgreSQL，平台管理员在密钥库备份 awx-secret-key 和数据库连接凭据。用隔离环境验证能恢复模板、解密凭据并跑通一次 STG 连通检查。
-3. **建立首个正式项目。** 从下方“从一套 STG 扩展到多个账号”开始。给项目 STG 建独立的登录密钥和清单。试点用的 machine-a、machine-b 和 awx_pilot 私钥只供测试。
+3. **建立首个正式项目。** 从下方“从一套 STG 扩展到多个账号”开始。给项目 STG 建独立的登录密钥和清单。试点用的 machine-a、machine-b 和 awx_pilot_hmkc 私钥只供测试。
 4. **用普通账号验收。** 让一名同事从正式入口登录，确认能执行授权的模板、查看输出，再按同样方式接入其他同事。
 
 ## 谁用什么权限
@@ -25,9 +27,39 @@
 
 在已验收的巡检模板下选 Schedules → Add，明确时区、开始时间和频率。首次触发后到 Jobs 核对运行主机和结果。Inventory Source 的 Schedule 只负责更新清单。
 
+## 新机上线与补丁验收
+
+**先确定谁能做什么。** 同事用各自的 AWX 账号点模板，目标机看到的 SSH 用户统一为 `hmkc`。通过 AWX Job ID、操作人、Git 提交和工单关联个人操作。每个项目、环境、用途单独发密钥，账号同名也不共用全公司的私钥。若公司要求每个人在主机上也必须有独立身份，需先对接公司的身份系统。
+
+| 阶段 | 由谁执行 | 放行条件 |
+|---|---|---|
+| 创建云主机 | 云平台团队通过批准的镜像或 [cloud-init](advanced.md#云主机首次启动) | 已打基础补丁、完成安全设置、预置 hmkc、Python 和 SSH，主机密钥唯一 |
+| 发现与授权 | 资产管理员 | 云 API 只更新资产。核对项目、账号环境、实例 ID、内网 IP 和服务器公钥，只把批准的机器放入 pilot 并固定模板 Limit |
+| 接入验收 | AWX 普通账号作业 | 连通、只读巡检、下方的主机验收都通过，并核对实际主机名单。未通过的机器保持隔离 |
+| 安装补丁或更改系统配置 | 公司的镜像流水线或已批准的补丁平台 | 关联审批单、备份或可恢复快照、维护窗口。先 STG 单机，再逐批部署。重启另行审批 |
+| 复验与放行 | 业务负责人和安全团队 | 重新执行验收、确认运行中的内核、服务健康和公司合规扫描。异常就停止扩散并按预案恢复 |
+
+### 在 AWX 增加一个只读验收模板
+
+1. 在 GitLab 编辑 [批准清单](../roles/host_acceptance/vars/main.yml)，用安全团队批准的工单号和精确包版本替换空配置。按系统版本和 CPU 架构分组。Debian 系使用完整包版本，RPM 系使用 `epoch:version-release`。经 MR 审核合并，再同步 AWX Project。
+2. 管理员复制原来的 `node_report` 模板，名称改为「新机验收」，Playbook 选 [playbooks/host_acceptance.yml](../playbooks/host_acceptance.yml)，保留本环境的 hmkc 凭据，关闭提权和启动时传参，Limit 固定为一台新 STG 机器。只给验收团队 Execute。
+3. 点 Launch，看 Jobs 输出的系统标识、运行内核、工单号和版本对比。没有匹配配置时会打印系统标识并失败。多个目标时逐台执行，失败即停。每次核实作业实际覆盖所有预期主机，空跑不算验收通过。
+
+验收还检查实际 UID、常见高权限组和 `/etc/passwd` 的属主及写权限。它只比较清单内的包，精确版本不同（包括更高版本）均需复核。它无法判断所有 sudoers、ACL、漏洞修复状态或所有公司基线。模板不安装软件、不修改 SSH、不重启。系统管理团队仍需从主机侧禁止 root SSH 登录、限制 hmkc 的登录来源和权限，审计密钥及 sudo 策略。
+
+### 变更作业的边界
+
+当前没有给任何作业授予 sudo。若公司允许审批后执行指定操作，优先使用补丁平台的受控接口，或安全团队维护的固定操作入口。Linux 的 sudo 即使不直接登录 root，也可能以 UID 0 运行。禁止特权执行时，应完全走镜像替换或公司管理平台。
+
+如后续对接 AWX Workflow，可按「只读预检 → 独立审批 → 固定变更 → 健康检查 → 版本复验」配置。只给值班人员 Workflow 执行权，不能直接执行变更节点或修改模板、凭据、Inventory、Project 和受保护分支。不要给通用脚本模板下发特权凭据。两把密钥如果登录同一个有免密 sudo 权限的 Unix 账号，通常拥有相同的提权能力。不要给 hmkc 配置全局免密 sudo。
+
+### 已用过旧版试点
+
+升级前暂停旧调度并检查已有模板、主机变量和凭据。旧版 `awxops` 的账号与公钥不会被 Git 更新自动撤销。先按首页 2.1 至 2.4 为 hmkc 登记新公钥，保持原有内网地址和服务器公钥。私有 GitLab 通过 MR 合入新版文件，已有项目不用重复初始化空仓库。更新以前保存的 `site.yml` 中的 `ssh_username` 和密钥路径。试点重跑 `./start test`，正式环境重跑对应账号初始化，核对模板改用 `ssh-hmkc-…` 且无提权。验收后由管理员按变更流程撤销旧公钥、停用不再使用的旧凭据和账号，再恢复调度。
+
 ## 加一台机器
 
-为每个新环境单独运行 `ssh-keygen -t ed25519 -f ~/.ssh/awx_payments_stg`。用管理员账号将对应 .pub 和 tools/prepare-target.sh 复制到目标机，执行 `sudo bash prepare-target.sh payments-stg-01 < awx_payments_stg.pub`。在可信通道核实输出的服务器指纹，把以别名开头的最后一行加进私有仓库 ssh/known_hosts。将本环境的私钥、口令和登录用户名 awxops 配到 AWX Machine 凭据。
+为每个新环境单独运行 `ssh-keygen -t ed25519 -f ~/.ssh/awx_payments_stg`。由账号团队通过受管平台把登录公钥分发到已批准的 hmkc。若允许本地登记，可将原始 .pub 和 tools/prepare-target.sh 放到目标机，在 hmkc 的终端执行 `bash prepare-target.sh payments-stg-01 < awx_payments_stg.pub`。在可信通道核实输出的服务器指纹，把以别名开头的最后一行加进私有仓库 ssh/known_hosts。将本环境的私钥、口令和登录用户名 hmkc 配到 AWX Machine 凭据。
 
 新项目可以手工维护主机，也可以在 AWX 点 Sync 直接调用百度云或火山云 API。建来源、挂凭据、定时刷新的步骤见[新项目清单接入](advanced.md)。
 
@@ -39,7 +71,7 @@
           ansible_port: 22
 ```
 
-提 MR，确认项目、环境、别名、端口和 IP。合并后在 AWX **先 Sync Project，再 Sync Inventory Source**。点 Hosts 和 pilot 核对清单。管理员复制单机连通模板，把 Limit 改为 payments-stg-02 验证；两台均通过后，把两份试点模板的 Limit 改为 `payments-stg-01,payments-stg-02`。作业按 serial: 1 逐台运行，遇到失败停止下一批。删除主机时也走 MR 和同步，并从模板 Limit 移除别名；退役时一并撤销登录授权和信任记录。
+提 MR，确认项目、环境、别名、端口和 IP。合并后在 AWX **先 Sync Project，再 Sync Inventory Source**。点 Hosts 和 pilot 核对清单。管理员复制单机连通模板，把 Limit 改为 payments-stg-02 验证；两台均通过后，把两份试点模板的 Limit 改为 `payments-stg-01,payments-stg-02`。作业按 `serial: 1` 逐台运行，遇到失败停止下一批。删除主机时也走 MR 和同步，并从模板 Limit 移除别名；退役时一并撤销登录授权和信任记录。
 
 **直接在 UI 手动加**：新建独立 Inventory，如 inv-baidu-payments-stg-ui。进入 Groups → Add 建 pilot，再在该组的 Hosts 页 Add New Host（或先在 Inventory 的 Hosts 新建，再在组内 Add Existing Host）。Name 用唯一别名，Variables 如下。此库存由 UI 维护，不配置覆盖式 Project Source。
 

@@ -15,13 +15,14 @@
          if source_mode == 'cloud' else manual_targets | map(attribute='name') | list }}
     scope: "{{ provider }}-{{ project_code }}-{{ environment_code }}"
     inventory_name: "inv-{{ scope }}-{{ source_mode }}{{ '-' ~ region if source_mode == 'cloud' else '' }}"
-    ssh_name: "ssh-{{ scope }}"
+    ssh_name: "ssh-hmkc-{{ scope }}"
     source_name: "{{ 'cloud-api' if source_mode == 'cloud' else 'git-manual' }}"
     cloud_prefix: "{{ 'bce' if provider == 'baidu' else 'volc' }}-{{ project_code }}-{{ environment_code }}-{{ region }}-"
   tasks:
     - name: Validate target and site settings
       ansible.builtin.assert:
         that:
+          - ssh_username == 'hmkc'
           - source_mode in ['git', 'ui', 'cloud']
           - provider in ['baidu', 'volcengine']
           - environment_code in ['prd', 'plf', 'stg']
@@ -179,6 +180,17 @@
         credentials: ["{{ ssh_name }}"]
         forks: 1
         become_enabled: false
+        ask_scm_branch_on_launch: false
+        ask_execution_environment_on_launch: false
+        ask_instance_groups_on_launch: false
+        ask_credential_on_launch: false
+        ask_variables_on_launch: false
+        ask_limit_on_launch: false
+        ask_inventory_on_launch: false
+        ask_job_type_on_launch: false
+        ask_tags_on_launch: false
+        ask_skip_tags_on_launch: false
+        survey_enabled: false
         limit: "{{ target_names | join(',') | default('pilot', true) }}"
       loop: [connectivity, node_report]
     - name: Create team for this account and environment

@@ -1,0 +1,12 @@
+---
+- name: Verify the approved image and package baseline without changing hosts
+  hosts: pilot
+  gather_facts: false
+  become: false
+  serial: 1
+  any_errors_fatal: true
+  pre_tasks:
+    - ansible.builtin.import_tasks: tasks/check_identity.yml
+      tags: [always]
+  roles:
+    - host_acceptance

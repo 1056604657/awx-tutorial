@@ -1,0 +1,83 @@
+---
+- name: Identify the distribution and running kernel
+  ansible.builtin.setup:
+    gather_subset: ['!all', '!min', distribution, architecture, kernel]
+
+- name: Report platform and check for administrative groups
+  ansible.builtin.command: id -Gn
+  register: login_groups
+  changed_when: false
+  check_mode: false
+
+- name: Select a reviewed profile
+  ansible.builtin.set_fact:
+    profile_key: "{{ ansible_facts.distribution }}-{{ ansible_facts.distribution_version }}-{{ ansible_facts.architecture }}"
+
+- name: Show the profile key and running kernel
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }} / {{ profile_key }} / {{ ansible_facts.kernel }}"
+
+- name: Reject common administrative groups
+  ansible.builtin.assert:
+    that:
+      - login_groups.stdout.split() | intersect(['root', 'sudo', 'wheel', 'docker', 'lxd', 'disk']) | length == 0
+    fail_msg: "hmkc 属于高权限组，请交给账号管理员核查。"
+
+- name: Inspect the password database metadata only
+  ansible.builtin.stat:
+    path: /etc/passwd
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: account_file
+
+- name: Require a system-owned account database with no group or world write access
+  ansible.builtin.assert:
+    that:
+      - account_file.stat.isreg
+      - account_file.stat.uid == 0
+      - not account_file.stat.wgrp
+      - not account_file.stat.woth
+
+- name: Require a signed-off package list for this system
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family in ['Debian', 'RedHat']
+      - profile_key in approved_profiles
+      - approved_profiles[profile_key].approval | default('') | length > 0
+      - approved_profiles[profile_key].approval != 'CHANGE-ID'
+      - approved_profiles[profile_key].packages is mapping
+      - approved_profiles[profile_key].packages | length > 0
+    fail_msg: "没有适用于 {{ profile_key }} 的已批准补丁清单，不能判定合格。"
+
+- name: Show the change reference
+  ansible.builtin.debug:
+    var: approved_profiles[profile_key].approval
+
+- name: Validate package names and exact versions
+  ansible.builtin.assert:
+    that:
+      - item.key is match('^[a-zA-Z0-9][a-zA-Z0-9+._-]*$')
+      - item.value is string and item.value | length > 0
+  loop: "{{ approved_profiles[profile_key].packages | dict2items }}"
+
+- name: Read installed versions from the local package database
+  ansible.builtin.command:
+    argv: "{{ deb_query if ansible_facts.os_family == 'Debian' else rpm_query }}"
+  vars:
+    deb_query: [dpkg-query, -W, '-f=${db:Status-Status} ${Version}', "{{ item.key }}"]
+    rpm_query: [rpm, -q, --qf, 'installed %{EPOCHNUM}:%{VERSION}-%{RELEASE}', "{{ item.key }}"]
+  loop: "{{ approved_profiles[profile_key].packages | dict2items }}"
+  register: installed_packages
+  changed_when: false
+  check_mode: false
+
+- name: Compare exact releases and fail on missing or unexpected versions
+  ansible.builtin.assert:
+    that:
+      - item.stdout == 'installed ' ~ item.item.value
+    fail_msg: "{{ item.item.key }} 期望 {{ item.item.value }}，实际 {{ item.stdout }}"
+    success_msg: "{{ item.item.key }} 符合批准版本 {{ item.item.value }}"
+  loop: "{{ installed_packages.results }}"
+  loop_control:
+    label: "{{ item.item.key }}"
